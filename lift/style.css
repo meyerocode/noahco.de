@@ -110,3 +110,5 @@ nav button.on { color: var(--ink); background: var(--card2); }
 }
 #toast.show { opacity: 1; transform: translateX(-50%); }
 @media (max-width: 380px) { .set { grid-template-columns: 36px 66px 10px 56px 36px 1fr; gap: 4px; } }
+
+.secret { -webkit-text-security: disc; text-security: disc; font-family: monospace; }

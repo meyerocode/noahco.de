@@ -73,8 +73,8 @@
     return `<section class="card hero">
       <h2>Already synced on another device?</h2>
       <p>Connect to your encrypted data in <b>${esc(S.sync.repo)}</b>.</p>
-      <input type="password" id="unlock-pass" placeholder="Passphrase" autocomplete="current-password">
-      <input type="password" id="unlock-token" placeholder="GitHub token (github_pat_…)" autocomplete="off" style="margin-top:8px">
+      <input type="text" class="secret" id="unlock-pass" placeholder="Passphrase" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true">
+      <input type="text" class="secret" id="unlock-token" placeholder="GitHub token (github_pat_…)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true" style="margin-top:8px">
       <button class="btn primary wide" data-action="unlock">Connect &amp; unlock</button></section>
     <section class="card">
       <h2>First time here</h2>
@@ -320,9 +320,9 @@
     return `<section class="card"><h2>Repo sync (encrypted)</h2>
       <p class="muted small">Encrypted on this device (AES-256) before it's committed to a separate data repo, so the token never needs access to the site. The repo holds ciphertext only; without the passphrase nobody can open it, including you.</p>
       <label>Data repo <input value="${esc(y.repo)}" data-action="s-repo" autocomplete="off" spellcheck="false"></label>
-      <label>Passphrase <input type="password" id="sy-pass" autocomplete="new-password" placeholder="${y.pass ? '•••••••• (set; type to change)' : 'long and memorable, 4+ words'}"></label>
+      <label>Passphrase <input type="text" class="secret" id="sy-pass" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="${y.pass ? '•••••••• (set; type to change)' : 'long and memorable, 4+ words'}"></label>
       <label>GitHub token <span class="small">(<a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained</a>: only <b>${esc(y.repo)}</b>, Contents read &amp; write)</span>
-        <input type="password" id="sy-token" autocomplete="off" placeholder="${y.token ? '•••••••• (set)' : 'github_pat_…'}"></label>
+        <input type="text" class="secret" id="sy-token" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="${y.token ? '•••••••• (set)' : 'github_pat_…'}"></label>
       <button class="btn primary wide" data-action="sync-save">Save</button>
       <div class="row wrap" style="margin-top:8px"><button class="btn small" data-action="sync-now" ${y.pass && y.token ? '' : 'disabled'}>Sync now</button>
         <button class="btn small ghost" data-action="sync-forget">Forget token &amp; passphrase here</button></div>
@@ -354,13 +354,20 @@
     }
     return remoteNewer || before !== JSON.stringify(S.sessions.map((x) => x.id).sort());
   }
+  function ghError(status) {
+    if (status === 401) return 'GitHub rejected the token (401): it was mistyped, cut off, expired or revoked. Paste it again in Settings.';
+    if (status === 403 || status === 404) return `GitHub ${status}: the token can’t reach ${S.sync.repo}. Check it’s scoped to that repo with Contents: Read and write.`;
+    if (status === 409) return 'GitHub 409: another device saved at the same moment. Tap Sync now again.';
+    return `GitHub error ${status}.`;
+  }
+  const tokenLooksRight = (t) => /^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/.test(t);
   function ghUrl() { return `https://api.github.com/repos/${S.sync.repo}/contents/${S.sync.path}`; }
   function ghHeaders() { return { Authorization: `Bearer ${S.sync.token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }; }
   async function fetchRemote() {
     if (S.sync.token) {
       const r = await fetch(`${ghUrl()}?ref=${encodeURIComponent(S.sync.branch)}&t=${Date.now()}`, { headers: ghHeaders(), cache: 'no-store' });
       if (r.status === 404) return null;
-      if (!r.ok) throw new Error(`GitHub ${r.status}${r.status === 401 || r.status === 403 ? ': check the token' : ''}`);
+      if (!r.ok) throw new Error(ghError(r.status));
       const j = await r.json();
       return { env: JSON.parse(V.fromB64Text(j.content)), sha: j.sha };
     }
@@ -385,6 +392,7 @@
     opts = opts || {};
     const y = S.sync;
     if (!y.pass || !y.token) { toast('Set a passphrase and token first.'); return; }
+    if (!S.sessions.length) { if (!opts.quiet) toast('Nothing to sync yet. Import your history file first (Settings → Data → Import file).', 7000); return; }
     try {
       const rem = await fetchRemote();
       // Merge first so another device's sessions are never overwritten
@@ -395,7 +403,7 @@
       const body = { message: `lift-heavy: encrypted sync ${E.todayISO()}`, content: V.toB64Text(JSON.stringify(env, null, 1)), branch: y.branch };
       if (rem && rem.sha) body.sha = rem.sha;
       const r = await fetch(ghUrl(), { method: 'PUT', headers: ghHeaders(), body: JSON.stringify(body) });
-      if (!r.ok) throw new Error(`GitHub ${r.status}${r.status === 401 || r.status === 403 ? ': check the token' : r.status === 409 ? ': conflict, try again' : ''}`);
+      if (!r.ok) throw new Error(ghError(r.status));
       y.lastPush = Date.now(); y.lastPull = y.lastPush; y.lastHash = hash(plain); save(false);
       if (!opts.quiet) toast('Encrypted copy saved to the repo.');
       if (tab === 'settings') render();
@@ -531,6 +539,7 @@
       case 'unlock': {
         const pass = $('#unlock-pass').value, token = $('#unlock-token').value.trim();
         if (!pass || !token) { toast('Passphrase and token, both.'); return; }
+        if (!tokenLooksRight(token)) { toast('That doesn’t look like a GitHub token. It should start with github_pat_ and have no spaces.', 7000); return; }
         b.disabled = true; b.textContent = 'Connecting…';
         S.sync.token = token;
         fetchRemote().then(async (rem) => {
@@ -544,6 +553,7 @@
       case 'sync-save': {
         const pass = $('#sy-pass').value, token = $('#sy-token').value.trim();
         if (pass && pass.length < 12) { toast('Use at least 12 characters. A few random words works well.'); return; }
+        if (token && !tokenLooksRight(token)) { toast('That doesn’t look like a GitHub token. It should start with github_pat_ and have no spaces.', 7000); return; }
         const rekey = !!(pass && S.sync.pass && pass !== S.sync.pass);
         if (rekey && !confirm('Change the passphrase? The repo copy will be re-encrypted with the new one.')) return;
         (async () => {
