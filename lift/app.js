@@ -1,0 +1,601 @@
+/* Lift: UI. Data lives only in this browser (localStorage). */
+(function () {
+  'use strict';
+  const E = window.LiftEngine;
+  const KEY = 'lift.v1';
+  const $ = (s, el) => (el || document).querySelector(s);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+  // ---------- state ----------
+  const defaults = () => ({
+    v: 1,
+    settings: { unit: 'lb', round: 5, bar: 45, plates: [45, 35, 25, 10, 5, 2.5], trainDays: [2, 4, 6], minutes: 60, restartDate: E.todayISO(), lastBackup: null },
+    profile: { limiters: [] },
+    sessions: [], plan: null, live: null, deleted: [], updatedAt: 0,
+    sync: { pass: null, token: null, repo: 'meyerocode/noahco.de', branch: 'main', path: 'lift/data/history.enc.json', lastPush: null, lastPull: null, lastHash: null },
+    today: { minutes: null, energy: 2, sore: [], seed: 1, date: null },
+  });
+  let S = load();
+  let tab = S.live ? 'session' : 'today';
+
+  function load() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(KEY));
+      if (raw && raw.v === 1) {
+        const d = defaults();
+        return Object.assign(d, raw, { settings: Object.assign(d.settings, raw.settings), today: Object.assign(d.today, raw.today), sync: Object.assign(d.sync, raw.sync) });
+      }
+    } catch (e) { /* fall through */ }
+    return defaults();
+  }
+  function save(touch) { if (touch !== false) S.updatedAt = Date.now(); localStorage.setItem(KEY, JSON.stringify(S)); }
+  function engineState() { return { sessions: S.sessions, plan: S.plan, settings: S.settings, profile: S.profile }; }
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+  // ---------- small UI helpers ----------
+  function toast(msg, ms) {
+    const t = $('#toast');
+    t.innerHTML = msg; t.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms || 3500);
+  }
+  const chip = (label, on, attrs) => `<button class="chip${on ? ' on' : ''}" ${attrs}>${label}</button>`;
+  const fmtDate = (iso) => { const d = new Date(iso + 'T12:00:00'); return `${DOW[d.getDay()]} ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined })}`; };
+  const setStr = (x) => x.w ? `${x.w}×${x.r == null ? '?' : x.r}${x.type === 'amrap' ? '+' : ''}${x.failed ? ' ✗' : ''}` : esc(x.target || (x.r ? '×' + x.r : '✓'));
+
+  function compactSets(sets) {
+    // "45×5 · 3×5 @ 175 · 230×5+"
+    const out = []; let i = 0;
+    while (i < sets.length) {
+      let j = i; while (j + 1 < sets.length && sets[j + 1].w === sets[i].w && sets[j + 1].r === sets[i].r && sets[j + 1].type === sets[i].type && sets[i].w) j++;
+      const n = j - i + 1; const x = sets[i];
+      const s = n > 1 ? `${n}×${x.r == null ? (x.target || '?') : x.r}${x.w ? ' @ ' + x.w : ''}` : setStr(x);
+      out.push(`<span class="t-${x.type || 'working'}">${s}</span>`); i = j + 1;
+    }
+    return out.join(' · ');
+  }
+
+  // ---------- views ----------
+  function render() {
+    document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+    $('#nav-session').hidden = !S.live;
+    const v = { today: viewToday, session: viewSession, log: viewLog, plan: viewPlan, progress: viewProgress, settings: viewSettings }[tab] || viewToday;
+    const y = window.scrollY;
+    $('#main').innerHTML = v();
+    window.scrollTo(0, render.last === tab ? y : 0);
+    render.last = tab;
+  }
+
+  function onboarding() {
+    if (vaultEnv) return `<section class="card hero">
+      <h2>Unlock</h2>
+      <p>Your history is stored encrypted in the repo. Enter your passphrase to decrypt it on this device.</p>
+      <input type="password" id="unlock-pass" placeholder="Passphrase" autocomplete="current-password">
+      <button class="btn primary wide" data-action="unlock">Unlock</button>
+      <p class="muted small">New here? <button class="link" data-action="skip-vault">Start without it</button></p></section>`;
+    return `<section class="card hero">
+      <h2>Load your history</h2>
+      <p>Import your history file (JSON) to start with your past numbers, training maxes and limiters. It stays on this device. Nothing is uploaded.</p>
+      <div class="row"><label class="btn primary">Import file<input type="file" accept=".json,application/json" data-action="import-file" hidden></label>
+      <button class="btn" data-action="goto" data-tab="settings">Paste JSON</button>
+      <button class="btn ghost" data-action="fresh">Start fresh</button></div></section>`;
+  }
+
+  function viewToday() {
+    const t = S.today;
+    const today = E.todayISO();
+    if (t.date !== today) { t.date = today; t.sore = []; t.seed = Math.floor(Math.random() * 1e6) + 1; t.minutes = null; }
+    const minutes = t.minutes || S.settings.minutes;
+    if (!S.sessions.length && !S.plan) return onboarding();
+
+    const last = S.sessions.slice().sort((a, b) => (a.date < b.date ? 1 : -1))[0];
+    const dow = new Date().getDay();
+    const isTrainDay = S.settings.trainDays.includes(dow);
+    let planLine = '';
+    if (S.plan && S.plan.active) {
+      const left = S.plan.days.length - S.plan.done.length;
+      const daysLeftInWeek = S.settings.trainDays.filter((d) => d >= dow && d !== 0).length + (S.settings.trainDays.includes(0) ? 1 : 0);
+      planLine = `<div class="muted">5/3/1 · cycle ${S.plan.cycle}, week ${S.plan.week} (${E.WEEKS[S.plan.week].label}) · ${left} day${left === 1 ? '' : 's'} left this week${left > daysLeftInWeek ? ' · <b class="warn">more plan days than scheduled days left</b>' : ''}</div>`;
+    }
+    const opts = E.generate(engineState(), { date: today, minutes, energy: t.energy, sore: t.sore, seed: t.seed });
+
+    return `
+      <section class="card">
+        <div class="eyebrow">${fmtDate(today)}${isTrainDay ? '' : ' · not a scheduled day'}</div>
+        ${last ? `<div class="muted">Last: ${fmtDate(last.date)}, ${last.entries.map((e) => esc(E.liftName(e.lift))).join(', ')} (${E.daysBetween(last.date, today)}d ago)</div>` : ''}
+        ${planLine}
+      </section>
+      <section class="card">
+        <div class="lbl">Time</div>
+        <div class="chips">${[30, 45, 60, 75, 90].map((m) => chip(m + 'm', m === minutes, `data-action="t-min" data-v="${m}"`)).join('')}</div>
+        <div class="lbl">Energy</div>
+        <div class="chips">${[[1, 'Low'], [2, 'OK'], [3, 'Good']].map(([v, l]) => chip(l, v === t.energy, `data-action="t-energy" data-v="${v}"`)).join('')}</div>
+        <div class="lbl">Sore / beat up</div>
+        <div class="chips">${['legs', 'back', 'shoulders', 'chest'].map((a) => chip(a, t.sore.includes(a), `data-action="t-sore" data-v="${a}"`)).join('')}</div>
+      </section>
+      <div class="between"><h2>Options</h2><button class="btn small" data-action="shuffle">↻ Shuffle</button></div>
+      ${opts.map((o, i) => `
+        <section class="card option ${i === 0 ? 'top' : ''}">
+          <div class="between"><h3>${esc(o.title)}</h3><span class="pill">~${o.minutes} min</span></div>
+          <ul class="why">${o.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>
+          <div class="entries">${o.entries.map((e) => `<div class="ent"><b>${esc(E.liftName(e.lift))}</b> <span class="sets">${e.block ? esc(e.note || e.sets.map((s) => s.target).join(' · ')) : compactSets(e.sets)}</span></div>`).join('')}</div>
+          <button class="btn primary wide" data-action="start" data-i="${i}">Start this</button>
+        </section>`).join('')}
+      <p class="muted center">Want a second opinion? <button class="link" data-action="copy-context">Copy my context for Claude</button></p>`;
+  }
+
+  function viewSession() {
+    const L = S.live;
+    if (!L) return '<p class="muted">No session in progress.</p>';
+    return `
+      <section class="card"><div class="between"><h2>${esc(L.title)}</h2><span class="pill">${fmtDate(L.date)}</span></div>
+        ${L.why ? `<ul class="why">${L.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</section>
+      ${L.entries.map((e, ei) => `
+        <section class="card ent-card">
+          <div class="between"><h3>${esc(E.liftName(e.lift))}</h3>${e.scheme ? `<span class="pill">${esc(e.scheme)}</span>` : ''}</div>
+          ${e.tip ? `<p class="tip">${esc(e.tip)}</p>` : ''}${e.block && e.note ? `<p class="tip">${esc(e.note)}</p>` : ''}
+          <div class="sets-tbl">${e.sets.map((s, si) => setRow(s, ei, si)).join('')}</div>
+          <div class="between">
+            <button class="btn small ghost" data-action="add-set" data-e="${ei}">+ set</button>
+            <div class="chips rpe"><span class="muted small">RPE</span>${[6, 7, 8, 9, 10].map((r) => chip(r, e.rpe === r, `data-action="rpe" data-e="${ei}" data-v="${r}"`)).join('')}</div>
+          </div>
+          <input class="note" placeholder="Note (felt, pain, cues…)" value="${esc(e.note && !e.block ? e.note : (e.userNote || ''))}" data-field="note" data-e="${ei}">
+        </section>`).join('')}
+      <section class="card">
+        <div class="row"><input id="add-ex" list="ex-list" placeholder="Add exercise…"><button class="btn" data-action="add-ex">Add</button></div>
+        ${exList()}
+      </section>
+      <div class="row sticky-actions"><button class="btn ghost" data-action="discard">Discard</button><button class="btn primary grow" data-action="finish">Finish &amp; save</button></div>`;
+  }
+
+  function setRow(s, ei, si) {
+    const lbl = { warmup: 'warm', amrap: s.r ? `${s.planR || s.r}+` : '+', supplemental: 'supp', joker: 'joker' }[s.type] || '';
+    if (s.type === 'mobility' || s.type === 'metcon') {
+      return `<div class="set ${s.done ? 'done' : ''}"><button class="check" data-action="toggle" data-e="${ei}" data-s="${si}">${s.done ? '✓' : ''}</button><span class="grow">${esc(s.target)}</span></div>`;
+    }
+    return `<div class="set t-${s.type} ${s.done ? 'done' : ''}">
+      <button class="check" data-action="toggle" data-e="${ei}" data-s="${si}">${s.done ? '✓' : ''}</button>
+      <input inputmode="decimal" value="${s.w == null ? '' : s.w}" placeholder="lb" data-field="w" data-e="${ei}" data-s="${si}">
+      <span class="x">×</span>
+      <input inputmode="numeric" value="${s.r == null ? '' : s.r}" placeholder="${esc(s.target || 'reps')}" data-field="r" data-e="${ei}" data-s="${si}">
+      <span class="tag">${lbl}</span>
+      <span class="plates">${s.w ? esc(E.plateText(+s.w, S.settings)) : ''}</span>
+    </div>`;
+  }
+
+  function exList() {
+    const names = new Set(Object.values(E.LIFTS).map((l) => l.name));
+    Object.values(E.ACCESSORIES).forEach((arr) => arr.forEach((a) => names.add(a[0])));
+    S.sessions.forEach((s) => s.entries.forEach((e) => names.add(E.liftName(e.lift))));
+    return `<datalist id="ex-list">${[...names].sort().map((n) => `<option value="${esc(n)}">`).join('')}</datalist>`;
+  }
+  const liftIdFromName = (name) => (Object.keys(E.LIFTS).find((k) => E.LIFTS[k].name.toLowerCase() === name.trim().toLowerCase() || k === name.trim().toLowerCase()) || name.trim());
+
+  function viewLog() {
+    const f = S.logFilter || '';
+    const sessions = S.sessions.slice().sort((a, b) => (a.date < b.date ? 1 : -1))
+      .filter((s) => !f || s.entries.some((e) => e.lift === f));
+    return `
+      <section class="card">
+        <h2>Quick log</h2>
+        <div class="grid2">
+          <label>Date<input type="date" id="q-date" value="${E.todayISO()}"></label>
+          <label>Exercise<input id="q-lift" list="ex-list" placeholder="Back Squat"></label>
+          <label>Weight<input id="q-w" inputmode="decimal" placeholder="lb"></label>
+          <label>Sets × reps<div class="row"><input id="q-sets" inputmode="numeric" value="1" class="short"><span class="x">×</span><input id="q-reps" inputmode="numeric" placeholder="5" class="short"></div></label>
+          <label>RPE<select id="q-rpe"><option value="">-</option>${[5, 6, 7, 7.5, 8, 8.5, 9, 9.5, 10].map((r) => `<option>${r}</option>`).join('')}</select></label>
+          <label>Note<input id="q-note" placeholder="optional"></label>
+        </div>
+        ${exList()}
+        <button class="btn primary wide" data-action="quick-add">Add to log</button>
+      </section>
+      <div class="between"><h2>History</h2>
+        <select data-action="log-filter"><option value="">All lifts</option>${E.MAIN.map((l) => `<option value="${l}" ${f === l ? 'selected' : ''}>${E.LIFTS[l].name}</option>`).join('')}</select></div>
+      ${sessions.map((s) => `
+        <section class="card hist">
+          <div class="between"><b>${fmtDate(s.date)}</b><span class="muted small">${esc(s.source || '')}</span></div>
+          ${s.note ? `<div class="muted small">${esc(s.note)}</div>` : ''}
+          ${s.entries.map((e, ei) => `<div class="ent"><b>${esc(E.liftName(e.lift))}</b>${e.scheme ? ` <span class="pill sm">${esc(e.scheme)}</span>` : ''}
+            <span class="sets">${compactSets(e.sets.filter((x) => x.type !== 'warmup'))}</span>${e.rpe ? ` <span class="muted">@${e.rpe}</span>` : ''}
+            ${e.note ? `<div class="muted small">${esc(e.note)}</div>` : ''}
+            <button class="del" data-action="del-entry" data-id="${esc(s.id)}" data-e="${ei}" title="Delete">×</button></div>`).join('')}
+        </section>`).join('') || '<p class="muted">Nothing logged yet.</p>'}`;
+  }
+
+  function viewPlan() {
+    const P = S.plan;
+    const sugg = E.suggestTMs(S.sessions, S.settings.restartDate);
+    if (!P || !P.active) {
+      return `<section class="card"><h2>Start a 5/3/1 cycle</h2>
+        <p class="muted">Training maxes are suggested from your history (~67% of your pre-layoff best low-rep sets). Start light: the + sets will tell you within 2–3 weeks if they're too low.</p>
+        <div class="grid2">${E.MAIN.map((l) => `<label>${E.LIFTS[l].name} TM<input id="tm-${l}" inputmode="decimal" value="${sugg[l]}"></label>`).join('')}</div>
+        <label>Layout<select id="p-layout">${Object.entries(E.LAYOUTS).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('')}</select></label>
+        <label>Supplemental<select id="p-supp"><option value="fsl">First Set Last 3×5 (recommended)</option><option value="bbb">Boring But Big 5×10 @ 50%</option><option value="none">None</option></select></label>
+        <button class="btn primary wide" data-action="plan-start">Start cycle 1</button></section>`;
+    }
+    const checks = E.MAIN.map((l) => E.tmCheck(P, l)).filter(Boolean);
+    return `
+      <section class="card">
+        <div class="between"><h2>Cycle ${P.cycle} · Week ${P.week}</h2><span class="pill">${E.WEEKS[P.week].label}</span></div>
+        <div class="muted">${esc(E.LAYOUTS[P.layout].label)} · supplemental: ${P.supplemental.toUpperCase()} · deload ${P.deload ? 'on' : 'off'}</div>
+        ${checks.map((c) => `<div class="notice">${E.LIFTS[c.lift].name}: your + set (${c.from.w}×${c.from.r}) suggests a TM of ~${c.implied} vs ${c.tm}. <button class="link" data-action="tm-bump" data-l="${c.lift}" data-v="${c.implied}">Raise to ${c.implied}</button></div>`).join('')}
+      </section>
+      ${P.days.map((lifts, i) => `
+        <section class="card ${P.done.includes(i) ? 'dim' : ''}">
+          <div class="between"><h3>Day ${i + 1}: ${lifts.map((l) => E.LIFTS[l].name).join(' + ')}</h3>
+            ${P.done.includes(i) ? '<span class="pill ok">done</span>' : `<button class="btn small" data-action="plan-run" data-d="${i}">Start</button>`}</div>
+          ${lifts.map((l) => `<div class="ent"><b>${E.LIFTS[l].short}</b> <span class="sets">${E.wendlerSets(P.tm[l], P.week, S.settings.round).map(setStr).join(' · ')}</span> <span class="muted small">TM ${P.tm[l]}</span></div>`).join('')}
+        </section>`).join('')}
+      <section class="card">
+        <h3>Cycle at a glance (top sets)</h3>
+        <table class="tbl"><tr><th></th>${[1, 2, 3, 4].filter((w) => P.deload || w < 4).map((w) => `<th class="${w === P.week ? 'cur' : ''}">${E.WEEKS[w].label}</th>`).join('')}</tr>
+        ${E.MAIN.map((l) => `<tr><td>${E.LIFTS[l].short}</td>${[1, 2, 3, 4].filter((w) => P.deload || w < 4).map((w) => { const s = E.wendlerSets(P.tm[l], w, S.settings.round)[2]; return `<td class="${w === P.week ? 'cur' : ''}">${setStr(s)}</td>`; }).join('')}</tr>`).join('')}</table>
+      </section>
+      <section class="card">
+        <h3>Adjust</h3>
+        <div class="grid2">${E.MAIN.map((l) => `<label>${E.LIFTS[l].short} TM <span class="muted small">(sugg. ${sugg[l]})</span><input inputmode="decimal" value="${P.tm[l]}" data-action="tm-set" data-l="${l}"></label>`).join('')}</div>
+        <div class="grid2">
+          <label>Week<select data-action="plan-week">${[1, 2, 3, 4].map((w) => `<option value="${w}" ${w === P.week ? 'selected' : ''}>${w}: ${E.WEEKS[w].label}</option>`).join('')}</select></label>
+          <label>Supplemental<select data-action="plan-supp">${['fsl', 'bbb', 'none'].map((k) => `<option ${k === P.supplemental ? 'selected' : ''} value="${k}">${k.toUpperCase()}</option>`).join('')}</select></label>
+          <label>Layout<select data-action="plan-layout">${Object.entries(E.LAYOUTS).map(([k, v]) => `<option value="${k}" ${k === P.layout ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></label>
+          <label>Deload week<select data-action="plan-deload"><option value="1" ${P.deload ? 'selected' : ''}>On</option><option value="0" ${!P.deload ? 'selected' : ''}>Off</option></select></label>
+        </div>
+        ${P.history.length ? `<h3>Past cycles</h3>${P.history.map((h) => `<div class="muted small">Cycle ${h.cycle}: ${Object.entries(h.changes).map(([l, c]) => `${E.LIFTS[l].short} ${c.from}→${c.to}${c.missed ? '!' : ''}`).join(' · ')}</div>`).join('')}` : ''}
+        <button class="btn ghost danger wide" data-action="plan-end">End plan</button>
+      </section>`;
+  }
+
+  function sparkline(series, restart) {
+    if (series.length < 2) return '<div class="muted small">Not enough data for a chart yet.</div>';
+    const W = 320, H = 90, pad = 6;
+    const vs = series.map((p) => p.v), lo = Math.min(...vs) * 0.95, hi = Math.max(...vs) * 1.02;
+    const x = (i) => pad + (i * (W - pad * 2)) / (series.length - 1);
+    const y = (v) => H - pad - ((v - lo) / (hi - lo || 1)) * (H - pad * 2);
+    const cut = series.findIndex((p) => p.date >= restart);
+    const pts = series.map((p, i) => `${x(i).toFixed(1)},${y(p.v).toFixed(1)}`);
+    const pre = cut === -1 ? pts : pts.slice(0, cut);
+    const post = cut === -1 ? [] : pts.slice(cut);
+    return `<svg viewBox="0 0 ${W} ${H}" class="spark" role="img" aria-label="Estimated 1RM over sessions">
+      ${pre.length > 1 ? `<polyline points="${pre.join(' ')}" class="pre"/>` : ''}
+      ${cut > 0 ? `<line x1="${x(cut) - 3}" x2="${x(cut) - 3}" y1="0" y2="${H}" class="gap"/>` : ''}
+      ${post.length > 1 ? `<polyline points="${post.join(' ')}" class="post"/>` : ''}
+      ${series.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="2.5" class="${cut !== -1 && i >= cut ? 'post' : 'pre'}"><title>${p.date}: ${p.v}</title></circle>`).join('')}
+    </svg>`;
+  }
+
+  function viewProgress() {
+    const r = S.settings.restartDate;
+    return `<p class="muted">e1RM = estimated one-rep max (Epley; "pre-layoff best" uses sets of ≤5 reps only, since high-rep sets overestimate). Gray = before the layoff, bright = since ${fmtDate(r)}.</p>` + E.MAIN.map((l) => {
+      const pre = E.bestE1rm(S.sessions, l, { before: r, maxReps: 5 });
+      const top = E.heaviest(S.sessions, l, {});
+      const now = E.bestE1rm(S.sessions, l, { since: r });
+      const pct = pre && now ? Math.round((now.e1rm / pre.e1rm) * 100) : null;
+      return `<section class="card">
+        <div class="between"><h3>${E.LIFTS[l].name}</h3>${S.plan ? `<span class="pill">TM ${S.plan.tm[l]}</span>` : ''}</div>
+        <div class="stats">
+          <div><span class="big">${now ? now.e1rm : '–'}</span><span class="muted small">now${now ? ` · ${now.w}×${now.r}` : ''}</span></div>
+          <div><span class="big dim">${pre ? pre.e1rm : '–'}</span><span class="muted small">pre-layoff best</span></div>
+          <div><span class="big">${pct != null ? pct + '%' : '–'}</span><span class="muted small">of old</span></div>
+        </div>
+        ${top ? `<div class="muted small">Heaviest ever: ${top.w}×${top.r} (${fmtDate(top.date)})</div>` : ''}
+        ${sparkline(E.e1rmSeries(S.sessions, l), r)}
+      </section>`;
+    }).join('');
+  }
+
+  function viewSettings() {
+    const st = S.settings;
+    return `
+      <section class="card"><h2>Schedule</h2>
+        <div class="lbl">Training days</div>
+        <div class="chips">${DOW.map((d, i) => chip(d, st.trainDays.includes(i), `data-action="s-day" data-v="${i}"`)).join('')}</div>
+        <div class="grid2">
+          <label>Usual session (min)<input inputmode="numeric" value="${st.minutes}" data-action="s-set" data-k="minutes"></label>
+          <label>Restart date<input type="date" value="${st.restartDate}" data-action="s-set" data-k="restartDate"></label>
+          <label>Rounding<select data-action="s-set" data-k="round"><option ${st.round == 5 ? 'selected' : ''}>5</option><option ${st.round == 2.5 ? 'selected' : ''}>2.5</option></select></label>
+          <label>Bar weight<input inputmode="numeric" value="${st.bar}" data-action="s-set" data-k="bar"></label>
+        </div></section>
+      <section class="card"><h2>Limiters &amp; notes</h2>
+        <p class="muted small">One per line. The generator reads these (e.g. "squat" adds hip/ankle prep).</p>
+        <textarea rows="4" data-action="limiters">${esc((S.profile.limiters || []).join('\n'))}</textarea></section>
+      ${syncCard()}
+      <section class="card"><h2>Data</h2>
+        <p class="muted small">Everything is stored in this browser only. On iPhone, add this page to your Home Screen, or Safari may clear the data after a week without visits. Last backup: <b>${st.lastBackup ? fmtDate(st.lastBackup) : 'never'}</b>.</p>
+        <div class="row wrap">
+          <button class="btn" data-action="export">Export backup</button>
+          <label class="btn">Import file<input type="file" accept=".json,application/json" data-action="import-file" hidden></label>
+          <button class="btn" data-action="copy-context">Copy context for Claude</button>
+        </div>
+        <textarea id="paste" rows="3" placeholder="…or paste history JSON here"></textarea>
+        <button class="btn wide" data-action="import-paste">Import pasted JSON</button>
+        <button class="btn ghost danger wide" data-action="wipe">Erase all data on this device</button></section>`;
+  }
+
+  function syncCard() {
+    const y = S.sync;
+    const when = (t) => (t ? new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never');
+    return `<section class="card"><h2>Repo sync (encrypted)</h2>
+      <p class="muted small">Encrypted on this device (AES-256) before it's committed to <b>${esc(y.repo)}</b> at <code>${esc(y.path)}</code>. The repo holds ciphertext only. Without the passphrase the repo copy can't be opened, by anyone, including you.</p>
+      <label>Passphrase <input type="password" id="sy-pass" autocomplete="new-password" placeholder="${y.pass ? '•••••••• (set; type to change)' : 'long and memorable, 4+ words'}"></label>
+      <label>GitHub token <span class="small">(<a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained</a>: only this repo, Contents read &amp; write)</span>
+        <input type="password" id="sy-token" autocomplete="off" placeholder="${y.token ? '•••••••• (set)' : 'github_pat_…'}"></label>
+      <button class="btn primary wide" data-action="sync-save">Save</button>
+      <div class="row wrap" style="margin-top:8px"><button class="btn small" data-action="sync-now" ${y.pass && y.token ? '' : 'disabled'}>Sync now</button>
+        <button class="btn small ghost" data-action="sync-forget">Forget token &amp; passphrase here</button></div>
+      <p class="muted small">Saved to repo: ${when(y.lastPush)} · Pulled: ${when(y.lastPull)}${y.pass && !y.token ? ' · read-only (no token): pulls from the site, can’t save' : ''}</p></section>`;
+  }
+
+  // ---------- encrypted repo sync ----------
+  const V = window.LiftVault;
+  let vaultEnv = null;
+  const hash = (str) => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return h; };
+  function payload() {
+    const settings = Object.assign({}, S.settings); delete settings.lastBackup;
+    return { schema: 'lift-log/v1', updatedAt: S.updatedAt, sessions: S.sessions, plan: S.plan, profile: S.profile, settings, deleted: S.deleted };
+  }
+  // Merge a decrypted remote copy into local state. Sessions are unioned by id (deletions travel as tombstones);
+  // plan/profile/settings come from whichever side changed last.
+  function mergeRemote(r) {
+    const tomb = new Set([...(S.deleted || []), ...(r.deleted || [])]);
+    const remoteNewer = (r.updatedAt || 0) > (S.updatedAt || 0);
+    const [base, other] = remoteNewer ? [r.sessions || [], S.sessions] : [S.sessions, r.sessions || []];
+    const ids = new Set(base.map((x) => x.id));
+    const before = JSON.stringify(S.sessions.map((x) => x.id).sort());
+    S.sessions = base.concat(other.filter((x) => !ids.has(x.id))).filter((x) => !tomb.has(x.id));
+    S.deleted = [...tomb];
+    if (remoteNewer) {
+      if (r.plan) S.plan = r.plan;
+      if (r.profile) S.profile = r.profile;
+      if (r.settings) S.settings = Object.assign(S.settings, r.settings);
+      S.updatedAt = r.updatedAt;
+    }
+    return remoteNewer || before !== JSON.stringify(S.sessions.map((x) => x.id).sort());
+  }
+  function ghUrl() { return `https://api.github.com/repos/${S.sync.repo}/contents/${S.sync.path}`; }
+  function ghHeaders() { return { Authorization: `Bearer ${S.sync.token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }; }
+  async function fetchRemote() {
+    if (S.sync.token) {
+      const r = await fetch(`${ghUrl()}?ref=${encodeURIComponent(S.sync.branch)}&t=${Date.now()}`, { headers: ghHeaders(), cache: 'no-store' });
+      if (r.status === 404) return null;
+      if (!r.ok) throw new Error(`GitHub ${r.status}${r.status === 401 || r.status === 403 ? ': check the token' : ''}`);
+      const j = await r.json();
+      return { env: JSON.parse(V.fromB64Text(j.content)), sha: j.sha };
+    }
+    const r = await fetch('data/history.enc.json', { cache: 'no-store' });
+    return r.ok ? { env: await r.json(), sha: null } : null;
+  }
+  async function pull(quiet) {
+    if (!S.sync.pass || !V) return;
+    try {
+      const rem = await fetchRemote(); if (!rem) return;
+      const changed = mergeRemote(await V.open(rem.env, S.sync.pass));
+      S.sync.lastPull = Date.now(); save(false);
+      if (changed && tab !== 'session') render();
+    } catch (e) { if (!quiet) toast('Sync: ' + esc(e.message), 6000); }
+  }
+  let pushTimer = null;
+  function queuePush() {
+    if (!S.sync.pass || !S.sync.token) return;
+    clearTimeout(pushTimer); pushTimer = setTimeout(() => push({ quiet: true }), 3000);
+  }
+  async function push(opts) {
+    opts = opts || {};
+    const y = S.sync;
+    if (!y.pass || !y.token) { toast('Set a passphrase and token first.'); return; }
+    try {
+      const rem = await fetchRemote();
+      // Merge first so another device's sessions are never overwritten
+      if (rem && !opts.rekey) mergeRemote(await V.open(rem.env, y.pass));
+      const plain = JSON.stringify(payload());
+      if (opts.quiet && rem && hash(plain) === y.lastHash) return;
+      const env = await V.seal(payload(), y.pass);
+      const body = { message: `lift: encrypted sync ${E.todayISO()}`, content: V.toB64Text(JSON.stringify(env, null, 1)), branch: y.branch };
+      if (rem && rem.sha) body.sha = rem.sha;
+      const r = await fetch(ghUrl(), { method: 'PUT', headers: ghHeaders(), body: JSON.stringify(body) });
+      if (!r.ok) throw new Error(`GitHub ${r.status}${r.status === 401 || r.status === 403 ? ': check the token' : r.status === 409 ? ': conflict, try again' : ''}`);
+      y.lastPush = Date.now(); y.lastPull = y.lastPush; y.lastHash = hash(plain); save(false);
+      if (!opts.quiet) toast('Encrypted copy saved to the repo.');
+      if (tab === 'settings') render();
+    } catch (e) { toast('Sync failed: ' + esc(e.message), 7000); }
+  }
+
+  // ---------- actions ----------
+  function startLive(opt) {
+    S.live = { id: 's-' + uid(), date: E.todayISO(), title: opt.title, kind: opt.kind, planDay: opt.planDay, why: opt.why,
+      entries: JSON.parse(JSON.stringify(opt.entries)).map((e) => { e.sets.forEach((s) => { if (s.type === 'amrap') s.planR = s.r; }); return e; }) };
+    tab = 'session'; save(); render();
+  }
+
+  function finishLive() {
+    const L = S.live;
+    const entries = L.entries.map((e) => {
+      const sets = e.sets.filter((s) => s.done).map((s) => {
+        const o = { w: s.w === '' || s.w == null ? null : +s.w, r: s.r === '' || s.r == null ? null : +s.r, type: s.type };
+        if (s.target && (s.type === 'mobility' || s.type === 'metcon' || o.r == null)) o.target = s.target;
+        return o;
+      });
+      const out = { lift: e.lift, sets };
+      if (e.scheme) out.scheme = e.scheme;
+      if (e.rpe) out.rpe = e.rpe;
+      const note = e.userNote || (e.block ? '' : e.note);
+      if (note) out.note = note;
+      return out;
+    }).filter((e) => e.sets.length);
+    if (!entries.length && !confirm('No sets checked off. Save an empty session?')) return;
+    S.sessions.push({ id: L.id, date: L.date, source: 'app', title: L.title, entries });
+    const msgs = ['Saved.'];
+    if (L.kind === 'plan' && S.plan) {
+      const results = {};
+      for (const e of L.entries) {
+        const a = e.sets.find((s) => s.type === 'amrap' && s.done);
+        if (a && E.isMain(e.lift)) results[e.lift] = { w: +a.w, r: +a.r || 0 };
+      }
+      const res = E.completePlanDay(S.plan, L.planDay, results, L.date);
+      S.plan = res.plan; msgs.push(...res.events);
+      for (const [l, r] of Object.entries(results)) {
+        const prior = E.bestE1rm(S.sessions.filter((s) => s.id !== L.id), l, { since: S.settings.restartDate });
+        if (!prior || E.e1rm(r.w, r.r) > prior.e1rm) msgs.push(`🏅 ${E.LIFTS[l].name} rep PR since returning: ${r.w}×${r.r} (e1RM ${Math.round(E.e1rm(r.w, r.r))})`);
+      }
+    }
+    S.live = null; tab = 'today'; save(); render(); toast(msgs.join('<br>'), 7000); queuePush();
+  }
+
+  function importData(text) {
+    let d;
+    try { d = JSON.parse(text); } catch (e) { toast('That isn’t valid JSON.'); return; }
+    const sessions = d.sessions || [];
+    const have = new Set(S.sessions.map((s) => s.id));
+    let added = 0;
+    for (const s of sessions) { if (!s.id) s.id = 'i-' + uid(); if (!have.has(s.id)) { S.sessions.push(s); added++; } }
+    if (d.profile && d.profile.limiters) S.profile.limiters = [...new Set([...(S.profile.limiters || []), ...d.profile.limiters])];
+    if (d.settings) {
+      for (const k of ['restartDate', 'unit', 'trainDays', 'minutes', 'round', 'bar']) if (d.settings[k] != null) S.settings[k] = d.settings[k];
+    }
+    if (d.plan && !S.plan) S.plan = d.plan; // full backup restore
+    if (!S.plan) S.plan = E.newPlan(E.suggestTMs(S.sessions, S.settings.restartDate), { date: E.todayISO() });
+    save(); tab = 'today'; render(); queuePush();
+    toast(`Imported ${added} session${added === 1 ? '' : 's'}${sessions.length - added ? ` (${sessions.length - added} already here)` : ''}. Training maxes set from your history; review them in Plan.`, 6000);
+  }
+
+  function download(name, text) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  async function copy(text) {
+    try { await navigator.clipboard.writeText(text); toast('Copied. Paste it into Claude with your question.'); }
+    catch (e) { const ta = $('#paste') || document.createElement('textarea'); ta.value = text; toast('Clipboard blocked. Text placed in the box under Settings → Data.'); tab = 'settings'; render(); $('#paste').value = text; }
+  }
+
+  document.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-action],[data-tab]');
+    if (!b) return;
+    if (b.dataset.tab && !b.dataset.action) { tab = b.dataset.tab; render(); return; }
+    const a = b.dataset.action, d = b.dataset;
+    const t = S.today;
+    const L = S.live;
+    switch (a) {
+      case 'goto': tab = d.tab; break;
+      case 'fresh': S.plan = E.newPlan(E.suggestTMs([], null)); S.plan.active = false; tab = 'plan'; break;
+      case 't-min': t.minutes = +d.v; break;
+      case 't-energy': t.energy = +d.v; break;
+      case 't-sore': t.sore = t.sore.includes(d.v) ? t.sore.filter((x) => x !== d.v) : t.sore.concat(d.v); break;
+      case 'shuffle': t.seed = Math.floor(Math.random() * 1e6) + 1; break;
+      case 'start': {
+        if (L && !confirm('Replace the session in progress?')) return;
+        const opts = E.generate(engineState(), { date: E.todayISO(), minutes: t.minutes || S.settings.minutes, energy: t.energy, sore: t.sore, seed: t.seed });
+        startLive(opts[+d.i]); return;
+      }
+      case 'plan-run': {
+        if (L && !confirm('Replace the session in progress?')) return;
+        const P = S.plan, lifts = P.days[+d.d];
+        const entries = lifts.map((l) => {
+          const main = E.wendlerSets(P.tm[l], P.week, S.settings.round);
+          return { lift: l, scheme: E.WEEKS[P.week].label, sets: E.warmupSets(main[0].w, P.tm[l], S.settings.round, S.settings.bar).concat(main, E.supplementalSets(P.supplemental, P.tm[l], P.week, S.settings.round)) };
+        });
+        startLive({ title: `5/3/1: ${lifts.map(E.liftName).join(' + ')}`, kind: 'plan', planDay: +d.d, entries }); return;
+      }
+      case 'toggle': { const s = L.entries[+d.e].sets[+d.s]; s.done = !s.done; break; }
+      case 'add-set': { const e = L.entries[+d.e]; const last = e.sets[e.sets.length - 1] || { w: null, r: 5 }; e.sets.push({ w: last.w, r: last.type === 'amrap' ? last.planR : last.r, type: e.accessory ? 'accessory' : 'working', target: last.target }); break; }
+      case 'rpe': { const e = L.entries[+d.e]; e.rpe = e.rpe === +d.v ? null : +d.v; break; }
+      case 'add-ex': { const v = $('#add-ex').value.trim(); if (!v) return; L.entries.push({ lift: liftIdFromName(v), sets: [{ w: null, r: null, type: 'working' }] }); break; }
+      case 'discard': if (!confirm('Discard this session?')) return; S.live = null; tab = 'today'; break;
+      case 'finish': finishLive(); return;
+      case 'quick-add': {
+        const date = $('#q-date').value, name = $('#q-lift').value.trim(), w = $('#q-w').value, n = +$('#q-sets').value || 1, r = $('#q-reps').value;
+        if (!name || !r) { toast('Exercise and reps, at least.'); return; }
+        let s = S.sessions.find((x) => x.date === date && x.source === 'app');
+        if (!s) { s = { id: 's-' + uid(), date, source: 'app', entries: [] }; S.sessions.push(s); }
+        const entry = { lift: liftIdFromName(name), sets: Array.from({ length: n }, () => ({ w: w ? +w : null, r: +r, type: 'working' })) };
+        if ($('#q-rpe').value) entry.rpe = +$('#q-rpe').value;
+        if ($('#q-note').value.trim()) entry.note = $('#q-note').value.trim();
+        s.entries.push(entry); save(); render(); queuePush(); toast(`Logged ${esc(name)} ${n}×${r}${w ? ' @ ' + w : ''}.`); return;
+      }
+      case 'del-entry': {
+        const s = S.sessions.find((x) => x.id === d.id); if (!s || !confirm('Delete this entry?')) return;
+        s.entries.splice(+d.e, 1); if (!s.entries.length) { S.sessions = S.sessions.filter((x) => x !== s); S.deleted.push(s.id); } break;
+      }
+      case 'plan-start': {
+        const tms = {}; E.MAIN.forEach((l) => { tms[l] = +$('#tm-' + l).value; });
+        S.plan = E.newPlan(tms, { layout: $('#p-layout').value, supplemental: $('#p-supp').value }); break;
+      }
+      case 'tm-bump': S.plan.tm[d.l] = +d.v; toast(`${E.LIFTS[d.l].name} TM → ${d.v}`); break;
+      case 'plan-end': if (!confirm('End the current plan? History is kept.')) return; S.plan.active = false; break;
+      case 's-day': { const v = +d.v, td = S.settings.trainDays; S.settings.trainDays = td.includes(v) ? td.filter((x) => x !== v) : td.concat(v).sort(); break; }
+      case 'export': { download(`lift-backup-${E.todayISO()}.json`, JSON.stringify(Object.assign({ schema: 'lift-log/v1' }, S), null, 1)); S.settings.lastBackup = E.todayISO(); break; }
+      case 'import-paste': importData($('#paste').value); return;
+      case 'unlock': {
+        const pass = $('#unlock-pass').value; if (!pass) return;
+        b.disabled = true; b.textContent = 'Decrypting…';
+        V.open(vaultEnv, pass).then((data) => {
+          S.sync.pass = pass; mergeRemote(data); S.sync.lastPull = Date.now(); save(false); tab = 'today'; render();
+          toast(`Unlocked: ${S.sessions.length} sessions. Add a GitHub token in Settings to save back to the repo from this device.`, 6000);
+        }).catch((e) => { b.disabled = false; b.textContent = 'Unlock'; toast(esc(e.message)); });
+        return;
+      }
+      case 'skip-vault': vaultEnv = null; break;
+      case 'sync-save': {
+        const pass = $('#sy-pass').value, token = $('#sy-token').value.trim();
+        if (pass && pass.length < 12) { toast('Use at least 12 characters. A few random words works well.'); return; }
+        const rekey = !!(pass && S.sync.pass && pass !== S.sync.pass);
+        if (rekey && !confirm('Change the passphrase? The repo copy will be re-encrypted with the new one.')) return;
+        (async () => {
+          if (rekey) await pull(); // read the repo with the old passphrase first
+          if (pass) S.sync.pass = pass;
+          if (token) S.sync.token = token;
+          save(false); render();
+          if (S.sync.pass && S.sync.token) await push({ rekey });
+          else toast('Saved on this device.');
+        })();
+        return;
+      }
+      case 'sync-now': pull(true).then(() => push()); return;
+      case 'sync-forget': if (!confirm('Remove the token and passphrase from this device? Your logged data stays.')) return; S.sync.pass = null; S.sync.token = null; S.sync.lastHash = null; save(false); break;
+      case 'copy-context': copy(E.claudeContext(engineState())); return;
+      case 'wipe': if (!confirm('Erase ALL lift data on this device? Export a backup first.')) return; localStorage.removeItem(KEY); S = defaults(); tab = 'today'; break;
+      default: return;
+    }
+    const uiOnly = ['goto', 't-min', 't-energy', 't-sore', 'shuffle', 'toggle', 'add-set', 'rpe', 'add-ex', 'discard', 'skip-vault', 'sync-forget'].includes(a);
+    save(!uiOnly); render();
+    if (!uiOnly) queuePush();
+  });
+
+  document.addEventListener('change', (ev) => {
+    const el = ev.target, d = el.dataset;
+    if (d.action === 'import-file' && el.files[0]) { el.files[0].text().then(importData); return; }
+    if (d.action === 'log-filter') { S.logFilter = el.value; render(); return; }
+    if (d.action === 'tm-set') S.plan.tm[d.l] = +el.value;
+    else if (d.action === 'plan-week') { S.plan.week = +el.value; S.plan.done = []; }
+    else if (d.action === 'plan-supp') S.plan.supplemental = el.value;
+    else if (d.action === 'plan-deload') S.plan.deload = el.value === '1';
+    else if (d.action === 'plan-layout') { S.plan.layout = el.value; S.plan.days = E.LAYOUTS[el.value].days.map((x) => x.slice()); S.plan.done = []; }
+    else if (d.action === 's-set') S.settings[d.k] = d.k === 'restartDate' ? el.value : +el.value;
+    else if (d.action === 'limiters') S.profile.limiters = el.value.split('\n').map((x) => x.trim()).filter(Boolean);
+    else return;
+    save(); render(); queuePush();
+  });
+
+  // Live-session typing: update state without re-rendering (keeps focus)
+  document.addEventListener('input', (ev) => {
+    const el = ev.target, d = el.dataset;
+    if (!S.live || d.e == null) return;
+    const e = S.live.entries[+d.e];
+    if (d.field === 'note') e.userNote = el.value;
+    else if (d.s != null) {
+      const s = e.sets[+d.s];
+      s[d.field] = el.value === '' ? null : +el.value;
+      if (d.field === 'w') { const p = el.parentElement.querySelector('.plates'); if (p) p.textContent = E.plateText(+el.value, S.settings); }
+      if (!s.done && d.field === 'r' && el.value) { s.done = true; el.parentElement.classList.add('done'); el.parentElement.querySelector('.check').textContent = '✓'; }
+    }
+    save(false);
+  });
+
+  render();
+  if (S.sync.pass) pull(true);
+  else if (!S.sessions.length) fetch('data/history.enc.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))
+    .then((j) => { if (j && j.format === 'lift-vault/v1') { vaultEnv = j; if (!S.sessions.length) render(); } }).catch(() => {});
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.sync.pass) pull(true); });
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
