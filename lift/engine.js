@@ -50,6 +50,12 @@
       ['hanging_knee_raise', 'Hanging Knee Raise', 'core'], ['ab_wheel', 'Ab Wheel', 'core'], ['plank', 'Plank', 'core'],
       ['pallof_press', 'Pallof Press', 'core'], ['farmer_carry', 'Farmer Carry', 'core'], ['suitcase_carry', 'Suitcase Carry', 'core'],
     ] },
+    { group: 'Other', items: [
+      ['muscle_clean', 'Muscle Clean', 'full'], ['fat_bar_deadlift', 'Fat Bar Deadlift', 'lower'], ['belt_squat', 'Belt Squat', 'lower'],
+      ['back_rack_lunge', 'Back Rack Lunge', 'lower'], ['chest_supported_row', 'Chest-Supported Row', 'upper'],
+      ['sled_drag', 'Sled Drag', 'full'], ['sled_pull', 'Sled Pull (rope)', 'full'], ['snatch_complex', 'Snatch DL + Power Snatch + OHS', 'full'],
+      ['metcon', 'Metcon', 'full'],
+    ] },
   ];
   for (const g of CATALOG) for (const [id, name, region] of g.items) if (!LIFTS[id]) LIFTS[id] = { name, short: name, inc: 5, region: region || 'full', main: false };
   // Map a display name (e.g. from the generator or older free-text logs) to its catalog id
