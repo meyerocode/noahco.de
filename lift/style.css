@@ -172,3 +172,5 @@ input[type="date"]::-webkit-calendar-picker-indicator { margin-left: 2px; opacit
 .tbl .ideal { display: block; font-size: 10px; }
 .muted.xs, .xs { font-size: 11px; }
 .hrow-num .small { line-height: 1.1; }
+.ent-save { margin-top: 10px; }
+.btn.reopen { margin-top: 10px; width: 100%; white-space: normal; text-align: left; }

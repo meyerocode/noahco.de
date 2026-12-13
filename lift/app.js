@@ -20,7 +20,7 @@
   let S = load();
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* persist any upgrade made while loading */ }
   let tab = S.live ? 'session' : 'today';
-  const VERSION = '2026-12-13.10'; // keep in step with sw.js and index.html
+  const VERSION = '2026-12-13.11'; // keep in step with sw.js and index.html
   let reloadPending = false;
   let liftEdit = false; // delete buttons in a lift's history are hidden until Edit is tapped
 
@@ -114,6 +114,7 @@
         <div class="eyebrow">${fmtDate(today)}${isTrainDay ? '' : ' · not a scheduled day'}</div>
         ${last ? `<div class="muted">Last: ${fmtDate(last.date)}, ${last.entries.map((e) => esc(E.liftName(e.lift))).join(', ')} (${E.daysBetween(last.date, today)}d ago)</div>` : ''}
         ${planLine}
+        ${S.live ? '' : S.sessions.filter((x) => x.date === today && x.source === 'app' && x.title).map((x) => `<button class="btn small ghost reopen" data-action="reopen" data-id="${esc(x.id)}">Reopen today’s workout: ${esc(x.title)}</button>`).join('')}
       </section>
       <section class="card">
         <div class="lbl">Time</div>
@@ -142,7 +143,7 @@
         ${L.why ? `<ul class="why">${L.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</section>
       ${L.entries.map((e, ei) => `
         <section class="card ent-card">
-          <div class="between"><h3>${esc(E.liftName(e.lift))}</h3>${e.scheme ? `<span class="pill">${esc(e.scheme)}</span>` : ''}</div>
+          <div class="between"><h3>${esc(E.liftName(e.lift))}</h3><span>${e.saved ? '<span class="badge">saved</span> ' : ''}${e.scheme ? `<span class="pill">${esc(e.scheme)}</span>` : ''}</span></div>
           ${e.tip ? `<p class="tip">${esc(e.tip)}</p>` : ''}${e.block && e.note ? `<p class="tip">${esc(e.note)}</p>` : ''}
           <div class="sets-tbl">${e.block || e.accessory ? '' : '<div class="set head"><span></span><span>lb</span><span></span><span>reps</span><span></span><span>plates/side</span></div>'}${e.sets.map((s, si) => setRow(s, ei, si)).join('')}</div>
           <div class="between">
@@ -150,13 +151,14 @@
             <div class="chips rpe"><span class="muted small">RPE</span>${[6, 7, 8, 9, 10].map((r) => chip(r, e.rpe === r, `data-action="rpe" data-e="${ei}" data-v="${r}"`)).join('')}</div>
           </div>
           <input class="note" placeholder="Note (felt, pain, cues…)" value="${esc(e.note && !e.block ? e.note : (e.userNote || ''))}" data-field="note" data-e="${ei}">
+          <button class="btn wide ${e.saved ? 'ghost' : ''} ent-save" data-action="save-ent" data-e="${ei}">${e.saved ? `Saved ✓ · update ${esc(E.liftName(e.lift))}` : `Save ${esc(E.liftName(e.lift))} to log`}</button>
         </section>`).join('')}
       <section class="card">
         <h3>Add exercise</h3>
         <div class="row">${exerciseSelect('add-ex')}<button class="btn" data-action="add-ex">Add</button></div>
         <input id="add-ex-other" class="ex-other" placeholder="Exercise name" hidden>
       </section>
-      <div class="row sticky-actions"><button class="btn ghost" data-action="discard">Discard</button><button class="btn primary grow" data-action="finish">Finish &amp; save</button></div>`;
+      <div class="row sticky-actions">${L.entries.some((e) => e.saved) ? '' : '<button class="btn ghost" data-action="discard">Discard</button>'}<button class="btn primary grow" data-action="finish">Finish workout</button></div>`;
   }
 
   function setRow(s, ei, si) {
@@ -540,9 +542,9 @@
     tab = 'session'; save(); render();
   }
 
-  function finishLive() {
-    const L = S.live;
-    const entries = L.entries.map((e) => {
+  // Build log entries from the live session (only saved lifts, or everything when finishing)
+  function liveEntries(L, all) {
+    return L.entries.filter((e) => all || e.saved).map((e) => {
       const sets = e.sets.filter((s) => s.done).map((s) => {
         const o = { w: s.w === '' || s.w == null ? null : +s.w, r: s.r === '' || s.r == null ? null : +s.r, type: s.type };
         if (s.target && (s.type === 'mobility' || s.type === 'metcon' || o.r == null)) o.target = s.target;
@@ -555,8 +557,30 @@
       if (note) out.note = note;
       return out;
     }).filter((e) => e.sets.length);
+  }
+  // Write the live session's record (same id every time, so sync updates it rather than duplicating)
+  function upsertLive(L, entries) {
+    const i = S.sessions.findIndex((x) => x.id === L.id);
+    const rec = { id: L.id, date: L.date, source: 'app', title: L.title, entries };
+    if (i >= 0) S.sessions[i] = Object.assign(S.sessions[i], rec); else S.sessions.push(rec);
+  }
+  function saveEntry(ei) {
+    const L = S.live, e = L.entries[ei];
+    if (!e.sets.some((x) => x.done)) { toast('Check off at least one set first.'); return; }
+    e.saved = true;
+    upsertLive(L, liveEntries(L, false));
+    save(); render(); queuePush(); toast(`${esc(E.liftName(e.lift))} saved to your log. The workout stays open.`);
+  }
+
+  function finishLive() {
+    const L = S.live;
+    const unsaved = L.entries.filter((e) => !e.saved && e.sets.some((x) => x.done)).length;
+    const planNote = L.kind === 'plan' ? ' This marks the 5/3/1 day done.' : '';
+    if (!confirm(`Finish the workout?${planNote}${unsaved ? ` Checked sets on ${unsaved} unsaved lift${unsaved === 1 ? '' : 's'} are saved too.` : ''}`)) return;
+    const entries = liveEntries(L, true);
     if (!entries.length && !confirm('No sets checked off. Save an empty session?')) return;
-    S.sessions.push({ id: L.id, date: L.date, source: 'app', title: L.title, entries });
+    const planBefore = S.plan ? JSON.parse(JSON.stringify(S.plan)) : null;
+    upsertLive(L, entries);
     const msgs = ['Saved.'];
     if (L.kind === 'plan' && S.plan) {
       const results = {};
@@ -571,8 +595,64 @@
         if (!prior || E.e1rm(r.w, r.r) > prior.e1rm) msgs.push(`🏅 ${E.LIFTS[l].name} rep PR since returning: ${r.w}×${r.r} (e1RM ${Math.round(E.e1rm(r.w, r.r))})`);
       }
     }
-    S.live = null; tab = 'today'; save(); render(); toast(msgs.join('<br>'), 7000); queuePush();
+    const snap = JSON.parse(JSON.stringify(L)); snap.entries.forEach((e) => { e.saved = true; });
+    S.reopen = { id: L.id, live: snap, planBefore, planAfter: S.plan ? JSON.stringify(S.plan) : null };
+    S.live = null; tab = 'today'; save(); render(); toast(msgs.join('<br>') + '<br>Hit it by mistake? Reopen it from Today.', 7000); queuePush();
     if (reloadPending) setTimeout(() => location.reload(), 4000);
+  }
+
+  // Reopen a workout finished today: rebuild the live session from what was saved and undo the plan-day completion.
+  function reopenSession(id) {
+    const rec = S.sessions.find((x) => x.id === id);
+    if (!rec) return;
+    if (S.live && !confirm('Replace the session in progress?')) return;
+    const snap = S.reopen && S.reopen.id === id ? S.reopen : null;
+    let L, planNote = '';
+    const planDayIdx = (() => {
+      if (snap) return snap.live.kind === 'plan' ? snap.live.planDay : null;
+      if (!S.plan || !/^5\/3\/1: /.test(rec.title || '')) return null;
+      const i = S.plan.days.findIndex((d) => `5/3/1: ${d.map(E.liftName).join(' + ')}` === rec.title);
+      return i >= 0 ? i : null;
+    })();
+    // 1) Undo the plan-day completion
+    if (planDayIdx != null && S.plan) {
+      if (snap && snap.planBefore && snap.planAfter === JSON.stringify(S.plan)) S.plan = snap.planBefore;
+      else if (S.plan.done.includes(planDayIdx)) {
+        const lifts = S.plan.days[planDayIdx];
+        S.plan.done = S.plan.done.filter((d) => d !== planDayIdx);
+        S.plan.amraps = S.plan.amraps.filter((a) => !(a.date === rec.date && lifts.includes(a.lift)));
+      } else planNote = ' The 5/3/1 week already moved on, so the plan day stays marked done.';
+    }
+    const reopenPlan = planDayIdx != null && S.plan && !S.plan.done.includes(planDayIdx);
+    // 2) Rebuild the session: the original layout if we have it, else the plan day's sets, else just what was saved
+    if (snap) L = JSON.parse(JSON.stringify(snap.live));
+    else if (reopenPlan) {
+      const P = S.plan, lifts = P.days[planDayIdx], rd = E.rounder(S.settings);
+      L = { title: rec.title, kind: 'plan', planDay: planDayIdx, entries: lifts.map((l) => {
+        const main = E.wendlerSets(P.tm[l], P.week, rd);
+        return { lift: l, scheme: E.WEEKS[P.week].label, sets: E.warmupSets(main[0].w, P.tm[l], rd, S.settings.bar).concat(main, E.supplementalSets(P.supplemental, P.tm[l], P.week, rd)) };
+      }) };
+      L.entries.forEach((e) => e.sets.forEach((x) => { if (x.type === 'amrap') x.planR = x.r; }));
+    } else L = { title: rec.title || 'Workout', kind: 'free', entries: [] };
+    L.id = rec.id; L.date = rec.date;
+    if (!reopenPlan) { L.kind = 'free'; delete L.planDay; }
+    if (!snap) {
+      // overlay saved sets onto the matching planned sets, in order; anything else is appended
+      const used = new Set();
+      for (const se of rec.entries) {
+        let le = L.entries.find((x, i) => x.lift === se.lift && !used.has(i));
+        if (le) used.add(L.entries.indexOf(le));
+        else { le = { lift: se.lift, sets: [] }; L.entries.push(le); used.add(L.entries.length - 1); }
+        le.saved = true; if (se.rpe) le.rpe = se.rpe; if (se.note) le.userNote = se.note;
+        for (const ss of se.sets) {
+          const slot = le.sets.find((x) => !x.done && x.type === ss.type) || null;
+          if (slot) Object.assign(slot, { w: ss.w, r: ss.r, done: true });
+          else le.sets.push(Object.assign({}, ss, { done: true }));
+        }
+      }
+    }
+    S.live = L; S.reopen = null; tab = 'session'; save(); render(); queuePush();
+    toast('Workout reopened. Your saved sets are checked off.' + planNote, 6000);
   }
 
   // Merge an import (history file, backup or inbox drop). Sessions are added by id; existing ones win.
@@ -646,11 +726,13 @@
       case 'add-ex': { const v = pickedExercise('add-ex'); if (!v) { toast('Pick an exercise first.'); return; } L.entries.push({ lift: v, sets: [{ w: null, r: null, type: 'working' }] }); break; }
       case 'discard': if (!confirm('Discard this session?')) return; S.live = null; tab = 'today'; break;
       case 'finish': finishLive(); return;
+      case 'save-ent': saveEntry(+d.e); return;
+      case 'reopen': reopenSession(d.id); return;
       case 'quick-add': {
         const date = $('#q-date').value, lift = pickedExercise('q-lift'), name = E.liftName(lift), w = $('#q-w').value, n = +$('#q-sets').value || 1, r = $('#q-reps').value;
         if (!lift || !r) { toast('Pick an exercise and enter reps.'); return; }
         S.lastLogLift = lift;
-        let s = S.sessions.find((x) => x.date === date && x.source === 'app');
+        let s = S.sessions.find((x) => x.date === date && x.source === 'app' && !(S.live && x.id === S.live.id));
         if (!s) { s = { id: 's-' + uid(), date, source: 'app', entries: [] }; S.sessions.push(s); }
         const entry = { lift, sets: Array.from({ length: n }, () => ({ w: w ? +w : null, r: +r, type: 'working' })) };
         if ($('#q-rpe').value) entry.rpe = +$('#q-rpe').value;
