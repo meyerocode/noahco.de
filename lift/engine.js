@@ -191,7 +191,9 @@
     for (const st of allSets(sessions)) {
       if (st.lift !== lift || st.failed || !st.r) continue;
       if (opts.since && st.date < opts.since) continue;
-      if (!best || st.w > best.w) best = { w: st.w, r: st.r, date: st.date };
+      if (opts.before && st.date >= opts.before) continue;
+      if (!st.w) continue;
+      if (!best || st.w > best.w || (st.w === best.w && st.r > best.r)) best = { w: st.w, r: st.r, date: st.date };
     }
     return best;
   }
@@ -242,26 +244,23 @@
         if (st.failed || !st.r) continue;
         const v = e1rm(st.w, st.r);
         if (v && (!best || v > best.e1rm)) best = { w: st.w, r: st.r, e1rm: Math.round(v) };
-        if (st.w && (!top || st.w > top.w)) top = { w: st.w, r: st.r };
+        if (st.w && (!top || st.w > top.w || (st.w === top.w && st.r > top.r))) top = { w: st.w, r: st.r };
         if (st.w && st.type !== 'warmup') volume += st.w * st.r;
       }
       return { date: d.date, sets: d.sets, best, top, volume, scheme: d.schemes.join('/'), rpe: d.rpe, note: d.notes.join(' · '), source: d.source,
         era: restartDate && d.date >= restartDate ? 'now' : 'before' };
     });
-    // Change vs previous session uses the day's best e1RM. PR flags only count sets of ≤5 reps
-    // (same rule as "pre-layoff best"), since high-rep sets overestimate.
+    // Progress tracks the heaviest weight actually lifted each day (any reps). Change is vs the previous
+    // non-deload day; PR = heavier than anything before (all-time), eraPr = heaviest since returning.
     let prev = null, prevEra = null, pr = 0, eraPr = 0, seen = false, eraSeen = false;
     rows.forEach((r) => {
       if (r.era !== prevEra) { prev = null; eraPr = 0; eraSeen = false; prevEra = r.era; }
       r.deload = /deload/i.test(r.scheme) || r.sets.some((x) => x.type === 'deload');
-      const v = r.best ? r.best.e1rm : null;
+      const v = r.top ? r.top.w : null;
       r.delta = v != null && prev != null && !r.deload ? v - prev : null;
-      let low = 0;
-      for (const x of r.sets) if (!x.failed && x.r && x.r <= 5 && x.w) low = Math.max(low, e1rm(x.w, x.r));
-      low = Math.round(low);
-      r.pr = low > 0 && seen && low > pr;
-      r.eraPr = low > 0 && !r.pr && r.era === 'now' && eraSeen && low > eraPr;
-      if (low) { pr = Math.max(pr, low); eraPr = Math.max(eraPr, low); seen = true; eraSeen = true; }
+      r.pr = v != null && seen && v > pr;
+      r.eraPr = v != null && !r.pr && r.era === 'now' && eraSeen && v > eraPr;
+      if (v != null) { pr = Math.max(pr, v); eraPr = Math.max(eraPr, v); seen = true; eraSeen = true; }
       if (v != null && !r.deload) prev = v;
     });
     return rows;

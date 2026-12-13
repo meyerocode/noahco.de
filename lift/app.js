@@ -20,7 +20,7 @@
   let S = load();
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* persist any upgrade made while loading */ }
   let tab = S.live ? 'session' : 'today';
-  const VERSION = '2026-12-13.8'; // keep in step with sw.js and index.html
+  const VERSION = '2026-12-13.9'; // keep in step with sw.js and index.html
   let reloadPending = false;
   let liftEdit = false; // delete buttons in a lift's history are hidden until Edit is tapped
 
@@ -302,9 +302,10 @@
     const r = S.settings.restartDate;
     const rows = E.liftHistory(S.sessions, l, r);
     const weighted = rows.some((x) => x.best);
-    const metric = S.progressMetric === 'top' ? 'top' : 'e1rm';
+    const metric = S.progressMetric === 'e1rm' ? 'e1rm' : 'top';
     const series = rows.filter((x) => !x.deload && (metric === 'e1rm' ? x.best : x.top)).map((x) => ({ date: x.date, v: metric === 'e1rm' ? x.best.e1rm : x.top.w }));
-    const pre = E.bestE1rm(S.sessions, l, { before: r, maxReps: 5 }), now = E.bestE1rm(S.sessions, l, { since: r }), top = E.heaviest(S.sessions, l, {});
+    const pre = E.heaviest(S.sessions, l, { before: r }), now = E.heaviest(S.sessions, l, { since: r });
+    const pct = pre && now ? Math.round((now.w / pre.w) * 100) : null;
     const row = (x) => {
       const sets = x.sets.filter((q) => q.type !== 'warmup');
       const dl = x.delta;
@@ -314,7 +315,7 @@
           <div class="sets small">${compactSets(sets) || '–'}${x.rpe ? ` · RPE ${x.rpe}` : ''}${x.era === 'now' && x.volume ? ` · ${x.volume.toLocaleString()} lb vol` : ''}</div>
           ${x.note ? `<div class="muted small">${esc(x.note)}</div>` : ''}
         </div>
-        <div class="hrow-num">${x.best ? `<span class="num">${x.best.e1rm}</span>${dl != null && dl !== 0 ? `<span class="delta ${dl > 0 ? 'up' : 'down'}">${dl > 0 ? '▲' : '▼'} ${Math.abs(dl)}</span>` : ''}` : ''}</div>
+        <div class="hrow-num">${x.top ? `<span class="num">${x.top.w}</span><span class="muted small">×${x.top.r}</span>${dl != null && dl !== 0 ? `<span class="delta ${dl > 0 ? 'up' : 'down'}">${dl > 0 ? '▲' : '▼'} ${Math.abs(dl)}</span>` : ''}${x.best ? `<span class="muted xs">e1RM ${x.best.e1rm}</span>` : ''}` : ''}</div>
         ${liftEdit ? `<button class="btn small danger hrow-del" data-action="del-lift-day" data-l="${esc(l)}" data-date="${x.date}">Delete</button>` : ''}
       </div>`;
     };
@@ -327,17 +328,17 @@
       <section class="card">
         <div class="between"><h2>${esc(E.liftName(l))}</h2>${S.plan && S.plan.tm[l] ? `<span class="pill">TM ${S.plan.tm[l]}</span>` : ''}</div>
         ${weighted ? `<div class="stats">
-          <div><span class="big">${now ? now.e1rm : '–'}</span><span class="muted small">now${now ? ` · ${now.w}×${now.r}` : ''}</span></div>
-          <div><span class="big dim">${pre ? pre.e1rm : '–'}</span><span class="muted small">pre-layoff best</span></div>
-          <div><span class="big">${top ? top.w : '–'}</span><span class="muted small">heaviest${top ? ` · ×${top.r}` : ''}</span></div>
+          <div><span class="big">${now ? now.w : '–'}</span><span class="muted small">now${now ? ` · ×${now.r}` : ''}</span></div>
+          <div><span class="big dim">${pre ? pre.w : '–'}</span><span class="muted small">before layoff${pre ? ` · ×${pre.r}` : ''}</span></div>
+          <div><span class="big">${pct != null ? pct + '%' : '–'}</span><span class="muted small">of old</span></div>
         </div>
-        <div class="chips" style="margin-top:6px">${chip('Est. 1RM', metric === 'e1rm', 'data-action="metric" data-v="e1rm"')}${chip('Top weight', metric === 'top', 'data-action="metric" data-v="top"')}</div>
+        <div class="chips" style="margin-top:6px">${chip('Top weight', metric === 'top', 'data-action="metric" data-v="top"')}${chip('Est. 1RM', metric === 'e1rm', 'data-action="metric" data-v="e1rm"')}</div>
         ${sparkline(series, r, { h: 170, labels: true, label: `${E.liftName(l)} ${metric === 'e1rm' ? 'estimated 1RM' : 'top weight'} over time` })}
         <p class="muted small">Each point is one training day's ${metric === 'e1rm' ? 'best set as an estimated 1RM' : 'heaviest completed set'}. Deloads are left off the chart.</p>` : '<p class="muted small">No weighted sets logged, so there’s nothing to chart.</p>'}
       </section>
       <section class="card">
         <div class="between"><h3>History</h3><button class="btn small ${liftEdit ? 'primary' : 'ghost'}" data-action="lift-edit">${liftEdit ? 'Done' : 'Edit'}</button></div>
-        <p class="muted small">Number on the right is the day's estimated 1RM; ▲▼ is the change from the previous session. PR counts sets of 5 reps or fewer.</p>
+        <p class="muted small">Number on the right is the heaviest weight you lifted that day (×reps); ▲▼ is the change from the previous session. PR = heaviest ever. The small e1RM is the estimated one-rep max, for reference.</p>
         ${group('now', 'Since returning')}${group('before', 'Before the layoff')}
         ${rows.length ? '' : '<p class="muted">No history for this lift.</p>'}
       </section>`;
@@ -350,20 +351,20 @@
       .map((l) => ({ l, n: new Set(S.sessions.filter((x) => x.entries.some((e) => e.lift === l)).map((x) => x.date)).size }))
       .sort((a, b) => E.liftName(a.l).localeCompare(E.liftName(b.l)));
     const otherCard = others.length ? `<section class="card"><h3>Other lifts</h3>${others.map((o) => `<button class="row-link" data-action="lift-open" data-l="${esc(o.l)}"><span>${esc(E.liftName(o.l))}</span><span class="muted small">${o.n} day${o.n === 1 ? '' : 's'} ›</span></button>`).join('')}</section>` : '';
-    return `<p class="muted">e1RM = estimated one-rep max (Epley; "pre-layoff best" uses sets of ≤5 reps only, since high-rep sets overestimate). Gray = before the layoff, bright = since ${fmtDate(r)}.</p>` + E.MAIN.map((l) => {
-      const pre = E.bestE1rm(S.sessions, l, { before: r, maxReps: 5 });
-      const top = E.heaviest(S.sessions, l, {});
-      const now = E.bestE1rm(S.sessions, l, { since: r });
-      const pct = pre && now ? Math.round((now.e1rm / pre.e1rm) * 100) : null;
+    return `<p class="muted">Heaviest weight actually lifted, any reps. Gray = before the layoff, bright = since ${fmtDate(r)}. Tap a lift for its full history.</p>` + E.MAIN.map((l) => {
+      const pre = E.heaviest(S.sessions, l, { before: r });
+      const now = E.heaviest(S.sessions, l, { since: r });
+      const pct = pre && now ? Math.round((now.w / pre.w) * 100) : null;
+      const series = E.liftHistory(S.sessions, l, r).filter((x) => !x.deload && x.top).map((x) => ({ date: x.date, v: x.top.w }));
       return `<section class="card tappable" data-action="lift-open" data-l="${l}">
         <div class="between"><h3>${E.LIFTS[l].name}</h3><span class="more">History ›</span></div>
         <div class="stats">
-          <div><span class="big">${now ? now.e1rm : '–'}</span><span class="muted small">now${now ? ` · ${now.w}×${now.r}` : ''}</span></div>
-          <div><span class="big dim">${pre ? pre.e1rm : '–'}</span><span class="muted small">pre-layoff best</span></div>
+          <div><span class="big">${now ? now.w : '–'}</span><span class="muted small">now${now ? ` · ×${now.r}` : ''}</span></div>
+          <div><span class="big dim">${pre ? pre.w : '–'}</span><span class="muted small">before layoff${pre ? ` · ×${pre.r}` : ''}</span></div>
           <div><span class="big">${pct != null ? pct + '%' : '–'}</span><span class="muted small">of old</span></div>
         </div>
-        ${top ? `<div class="muted small">Heaviest ever: ${top.w}×${top.r} (${fmtDate(top.date)})</div>` : ''}
-        ${sparkline(E.e1rmSeries(S.sessions, l), r)}
+        ${pre ? `<div class="muted small">Old best: ${pre.w}×${pre.r} on ${fmtDate(pre.date)}</div>` : ''}
+        ${sparkline(series, r)}
       </section>`;
     }).join('') + otherCard;
   }
