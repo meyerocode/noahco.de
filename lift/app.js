@@ -11,15 +11,16 @@
   // ---------- state ----------
   const defaults = () => ({
     v: 1,
-    settings: { unit: 'lb', round: 5, bar: 45, plates: [45, 35, 25, 10, 5, 2.5], trainDays: [2, 4, 6], minutes: 60, restartDate: E.todayISO(), lastBackup: null },
+    settings: { unit: 'lb', roundMode: 'plates', bar: 45, plates: [45, 25, 15, 10], trainDays: [2, 4, 6], minutes: 60, restartDate: E.todayISO(), lastBackup: null },
     profile: { limiters: [] },
     sessions: [], plan: null, live: null, deleted: [], updatedAt: 0,
     sync: { pass: null, token: null, repo: 'meyerocode/lift-heavy', branch: 'main', path: 'history.enc.json', lastPush: null, lastPull: null, lastHash: null },
     today: { minutes: null, energy: 2, sore: [], seed: 1, date: null },
   });
   let S = load();
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* persist any upgrade made while loading */ }
   let tab = S.live ? 'session' : 'today';
-  const VERSION = '2026-12-13.7'; // keep in step with sw.js and index.html
+  const VERSION = '2026-12-13.8'; // keep in step with sw.js and index.html
   let reloadPending = false;
   let liftEdit = false; // delete buttons in a lift's history are hidden until Edit is tapped
 
@@ -30,6 +31,8 @@
         const d = defaults();
         // Data used to sync into the site repo; it now lives in its own repo so the token can't touch the site
         if (raw.sync && ['meyerocode/noahco.de', 'meyerocode/lift-data'].includes(raw.sync.repo)) Object.assign(raw.sync, { repo: d.sync.repo, path: d.sync.path, lastHash: null });
+        // Rounding moved from a fixed step to "round to my plates"
+        if (raw.settings && raw.settings.roundMode == null) { raw.settings.roundMode = 'plates'; raw.settings.plates = [45, 25, 15, 10]; delete raw.settings.round; }
         return Object.assign(d, raw, { settings: Object.assign(d.settings, raw.settings), today: Object.assign(d.today, raw.today), sync: Object.assign(d.sync, raw.sync) });
       }
     } catch (e) { /* fall through */ }
@@ -47,7 +50,8 @@
   }
   const chip = (label, on, attrs) => `<button class="chip${on ? ' on' : ''}" ${attrs}>${label}</button>`;
   const fmtDate = (iso) => { const d = new Date(iso + 'T12:00:00'); return `${DOW[d.getDay()]} ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined })}`; };
-  const setStr = (x) => x.w ? `${x.w}×${x.r == null ? '?' : x.r}${x.type === 'amrap' ? '+' : ''}${x.failed ? ' ✗' : ''}` : esc(x.target || (x.r ? '×' + x.r : '✓'));
+  const idealTag = (x) => (x.ideal != null && x.w != null && Math.abs(x.ideal - x.w) >= 0.5 ? ` <small class="ideal">(${x.ideal})</small>` : '');
+  const setStr = (x) => x.w ? `${x.w}${idealTag(x)}×${x.r == null ? '?' : x.r}${x.type === 'amrap' ? '+' : ''}${x.failed ? ' ✗' : ''}` : esc(x.target || (x.r ? '×' + x.r : '✓'));
 
   function compactSets(sets) {
     // "45×5 · 3×5 @ 175 · 230×5+"
@@ -166,7 +170,7 @@
       <span class="x">×</span>
       <input inputmode="numeric" value="${s.r == null ? '' : s.r}" placeholder="${esc(s.target || 'reps')}" data-field="r" data-e="${ei}" data-s="${si}">
       <span class="tag">${lbl}</span>
-      <span class="plates">${s.w ? esc(E.plateText(+s.w, S.settings)) : ''}</span>
+      <span class="plates">${s.w ? esc(E.plateText(+s.w, S.settings)) : ''}${s.ideal != null && s.w != null && Math.abs(s.ideal - s.w) >= 0.5 ? `<small class="ideal">exact ${s.ideal}</small>` : ''}</span>
     </div>`;
   }
 
@@ -229,7 +233,7 @@
         <p class="muted">Training maxes are suggested from your history (~67% of your pre-layoff best low-rep sets). Start light: the + sets will tell you within 2–3 weeks if they're too low.</p>
         <div class="grid2">${E.MAIN.map((l) => `<label>${E.LIFTS[l].name} TM<input id="tm-${l}" inputmode="decimal" value="${sugg[l]}"></label>`).join('')}</div>
         <label>Layout<select id="p-layout">${Object.entries(E.LAYOUTS).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('')}</select></label>
-        <label>Supplemental<select id="p-supp"><option value="fsl">First Set Last 3×5 (recommended)</option><option value="bbb">Boring But Big 5×10 @ 50%</option><option value="none">None</option></select></label>
+        <label>Supplemental<select id="p-supp"><option value="fsl">FSL: 3×5 at your first-set weight (recommended)</option><option value="bbb">BBB: 5×10 at 50% of TM (high volume)</option><option value="none">None: main sets only</option></select></label>
         <button class="btn primary wide" data-action="plan-start">Start cycle 1</button></section>`;
     }
     const checks = E.MAIN.map((l) => E.tmCheck(P, l)).filter(Boolean);
@@ -243,21 +247,21 @@
         <section class="card ${P.done.includes(i) ? 'dim' : ''}">
           <div class="between"><h3>Day ${i + 1}: ${lifts.map((l) => E.LIFTS[l].name).join(' + ')}</h3>
             ${P.done.includes(i) ? '<span class="pill ok">done</span>' : `<button class="btn small" data-action="plan-run" data-d="${i}">Start</button>`}</div>
-          ${lifts.map((l) => `<div class="ent"><b>${E.LIFTS[l].short}</b> <span class="sets">${E.wendlerSets(P.tm[l], P.week, S.settings.round).map(setStr).join(' · ')}</span> <span class="muted small">TM ${P.tm[l]}</span></div>`).join('')}
+          ${lifts.map((l) => `<div class="ent"><b>${E.LIFTS[l].short}</b> <span class="sets">${E.wendlerSets(P.tm[l], P.week, E.rounder(S.settings)).map(setStr).join(' · ')}</span> <span class="muted small">TM ${P.tm[l]}</span></div>`).join('')}
         </section>`).join('')}
       <section class="card">
         <h3>Cycle at a glance (top sets)</h3>
         <table class="tbl"><tr><th></th>${[1, 2, 3, 4].filter((w) => P.deload || w < 4).map((w) => `<th class="${w === P.week ? 'cur' : ''}">${E.WEEKS[w].label}</th>`).join('')}</tr>
-        ${E.MAIN.map((l) => `<tr><td>${E.LIFTS[l].short}</td>${[1, 2, 3, 4].filter((w) => P.deload || w < 4).map((w) => { const s = E.wendlerSets(P.tm[l], w, S.settings.round)[2]; return `<td class="${w === P.week ? 'cur' : ''}">${setStr(s)}</td>`; }).join('')}</tr>`).join('')}</table>
+        ${E.MAIN.map((l) => `<tr><td>${E.LIFTS[l].short}</td>${[1, 2, 3, 4].filter((w) => P.deload || w < 4).map((w) => { const s = E.wendlerSets(P.tm[l], w, E.rounder(S.settings))[2]; return `<td class="${w === P.week ? 'cur' : ''}">${s.w}×${s.r}${s.type === 'amrap' ? '+' : ''}${Math.abs(s.ideal - s.w) >= 0.5 ? `<small class="ideal">${s.ideal}</small>` : ''}</td>`; }).join('')}</tr>`).join('')}</table>
       </section>
       <section class="card">
         <h3>Adjust</h3>
         <div class="grid2">${E.MAIN.map((l) => `<label>${E.LIFTS[l].short} training max <span class="hint">suggested ${sugg[l]}</span><input inputmode="decimal" value="${P.tm[l]}" data-action="tm-set" data-l="${l}"></label>`).join('')}</div>
         <div class="grid2">
           <label>Week<select data-action="plan-week">${[1, 2, 3, 4].map((w) => `<option value="${w}" ${w === P.week ? 'selected' : ''}>${w}: ${E.WEEKS[w].label}</option>`).join('')}</select></label>
-          <label>Supplemental<select data-action="plan-supp">${['fsl', 'bbb', 'none'].map((k) => `<option ${k === P.supplemental ? 'selected' : ''} value="${k}">${k.toUpperCase()}</option>`).join('')}</select></label>
-          <label class="span2">Layout<select data-action="plan-layout">${Object.entries(E.LAYOUTS).map(([k, v]) => `<option value="${k}" ${k === P.layout ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></label>
           <label>Deload week<select data-action="plan-deload"><option value="1" ${P.deload ? 'selected' : ''}>On</option><option value="0" ${!P.deload ? 'selected' : ''}>Off</option></select></label>
+          <label class="span2">Supplemental (extra sets after the main 3)<select data-action="plan-supp">${[['fsl', 'FSL: 3×5 at your first-set weight'], ['bbb', 'BBB: 5×10 at 50% of TM (high volume)'], ['none', 'None: main sets only']].map(([k, t]) => `<option ${k === P.supplemental ? 'selected' : ''} value="${k}">${t}</option>`).join('')}</select></label>
+          <label class="span2">Layout<select data-action="plan-layout">${Object.entries(E.LAYOUTS).map(([k, v]) => `<option value="${k}" ${k === P.layout ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></label>
         </div>
         ${P.history.length ? `<h3>Past cycles</h3>${P.history.map((h) => `<div class="muted small">Cycle ${h.cycle}: ${Object.entries(h.changes).map(([l, c]) => `${E.LIFTS[l].short} ${c.from}→${c.to}${c.missed ? '!' : ''}`).join(' · ')}</div>`).join('')}` : ''}
         <button class="btn ghost danger wide" data-action="plan-end">End plan</button>
@@ -373,9 +377,12 @@
         <div class="grid2">
           <label>Usual session (min)<input inputmode="numeric" value="${st.minutes}" data-action="s-set" data-k="minutes"></label>
           <label>Restart date<input type="date" value="${st.restartDate}" data-action="s-set" data-k="restartDate"></label>
-          <label>Rounding<select data-action="s-set" data-k="round"><option ${st.round == 5 ? 'selected' : ''}>5</option><option ${st.round == 2.5 ? 'selected' : ''}>2.5</option></select></label>
+          <label>Round weights to<select data-action="s-set" data-k="roundMode">${[['plates', 'My plates'], ['5', 'Nearest 5 lb'], ['2.5', 'Nearest 2.5 lb']].map(([k, t]) => `<option value="${k}" ${String(st.roundMode) === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
           <label>Bar weight<input inputmode="numeric" value="${st.bar}" data-action="s-set" data-k="bar"></label>
-        </div></section>
+        </div>
+        <div class="lbl">Plates you have (pairs)</div>
+        <div class="chips">${[45, 35, 25, 15, 10, 5, 2.5].map((w) => chip(w, (st.plates || []).includes(w), `data-action="s-plate" data-v="${w}"`)).join('')}</div>
+        <p class="muted small">${st.roundMode === 'plates' ? `Loadable with these: ${[...new Set([45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100].map((w) => E.rounder(st)(w)))].join(', ')}…` : 'Rounding to a fixed step; plate math still uses these plates.'} The exact percentage weight shows in small text wherever rounding changes it.</p></section>
       <section class="card"><h2>Limiters &amp; notes</h2>
         <p class="muted small">One per line. The generator reads these (e.g. "squat" adds hip/ankle prep).</p>
         <textarea rows="${Math.max(3, (S.profile.limiters || []).reduce((n, l) => n + Math.ceil(l.length / 34), 1))}" data-action="limiters">${esc((S.profile.limiters || []).join('\n'))}</textarea></section>
@@ -428,7 +435,11 @@
     if (remoteNewer) {
       if (r.plan) S.plan = r.plan;
       if (r.profile) S.profile = r.profile;
-      if (r.settings) S.settings = Object.assign(S.settings, r.settings);
+      if (r.settings) {
+        const keep = { roundMode: S.settings.roundMode, plates: S.settings.plates };
+        S.settings = Object.assign(S.settings, r.settings);
+        if (r.settings.roundMode == null) { Object.assign(S.settings, keep); delete S.settings.round; } // copy from before plate rounding
+      }
       S.updatedAt = r.updatedAt;
     }
     return remoteNewer || before !== JSON.stringify(S.sessions.map((x) => x.id).sort());
@@ -623,8 +634,8 @@
         if (L && !confirm('Replace the session in progress?')) return;
         const P = S.plan, lifts = P.days[+d.d];
         const entries = lifts.map((l) => {
-          const main = E.wendlerSets(P.tm[l], P.week, S.settings.round);
-          return { lift: l, scheme: E.WEEKS[P.week].label, sets: E.warmupSets(main[0].w, P.tm[l], S.settings.round, S.settings.bar).concat(main, E.supplementalSets(P.supplemental, P.tm[l], P.week, S.settings.round)) };
+          const main = E.wendlerSets(P.tm[l], P.week, E.rounder(S.settings));
+          return { lift: l, scheme: E.WEEKS[P.week].label, sets: E.warmupSets(main[0].w, P.tm[l], E.rounder(S.settings), S.settings.bar).concat(main, E.supplementalSets(P.supplemental, P.tm[l], P.week, E.rounder(S.settings))) };
         });
         startLive({ title: `5/3/1: ${lifts.map(E.liftName).join(' + ')}`, kind: 'plan', planDay: +d.d, entries }); return;
       }
@@ -667,6 +678,11 @@
       }
       case 'tm-bump': S.plan.tm[d.l] = +d.v; toast(`${E.LIFTS[d.l].name} TM → ${d.v}`); break;
       case 'plan-end': if (!confirm('End the current plan? History is kept.')) return; S.plan.active = false; break;
+      case 's-plate': {
+        const v = +d.v, have = S.settings.plates || [];
+        if (have.includes(v) && have.length === 1) { toast('Keep at least one plate.'); return; }
+        S.settings.plates = (have.includes(v) ? have.filter((x) => x !== v) : have.concat(v)).sort((a, b) => b - a); break;
+      }
       case 's-day': { const v = +d.v, td = S.settings.trainDays; S.settings.trainDays = td.includes(v) ? td.filter((x) => x !== v) : td.concat(v).sort(); break; }
       case 'export': { download(`lift-heavy-backup-${E.todayISO()}.json`, JSON.stringify(payload(), null, 1)); S.settings.lastBackup = E.todayISO(); break; }
       case 'import-paste': importData($('#paste').value); return;
@@ -722,7 +738,7 @@
     else if (d.action === 'plan-supp') S.plan.supplemental = el.value;
     else if (d.action === 'plan-deload') S.plan.deload = el.value === '1';
     else if (d.action === 'plan-layout') { S.plan.layout = el.value; S.plan.days = E.LAYOUTS[el.value].days.map((x) => x.slice()); S.plan.done = []; }
-    else if (d.action === 's-set') S.settings[d.k] = d.k === 'restartDate' ? el.value : +el.value;
+    else if (d.action === 's-set') S.settings[d.k] = d.k === 'restartDate' || d.k === 'roundMode' ? el.value : +el.value;
     else if (d.action === 's-repo') { S.sync.repo = el.value.trim(); S.sync.lastHash = null; save(false); render(); return; }
     else if (d.action === 'limiters') S.profile.limiters = el.value.split('\n').map((x) => x.trim()).filter(Boolean);
     else return;

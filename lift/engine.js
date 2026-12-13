@@ -75,7 +75,10 @@
   };
 
   // ---------- helpers ----------
-  const roundTo = (w, step) => Math.round(w / (step || 5)) * (step || 5);
+  // step may be a number (nearest multiple) or a rounder function from rounder(settings)
+  const roundTo = (w, step) => (typeof step === 'function' ? step(w) : Math.round(w / (step || 5)) * (step || 5));
+  const half = (w) => Math.round(w * 2) / 2; // the exact percentage weight, to the half pound
+  const DEFAULT_PLATES = [45, 25, 15, 10];
   const liftName = (id) => (LIFTS[id] ? LIFTS[id].name : id);
   const isMain = (id) => MAIN.includes(id);
 
@@ -91,14 +94,48 @@
     return null;
   }
 
+  // Plates per side for a total, using the fewest plates (pairs assumed unlimited). null = can't be loaded.
   function plates(total, bar, avail) {
-    bar = bar || 45;
-    avail = avail || [45, 35, 25, 10, 5, 2.5];
-    let side = (total - bar) / 2;
+    bar = bar == null ? 45 : bar;
+    avail = (avail && avail.length ? avail : DEFAULT_PLATES).slice().sort((a, b) => b - a);
+    const side = (total - bar) / 2;
     if (side < 0) return null;
+    const U = 4, target = Math.round(side * U); // 0.25 lb units
+    if (Math.abs(side * U - target) > 1e-6) return null;
+    const units = avail.map((p) => Math.round(p * U));
+    const best = new Array(target + 1).fill(Infinity), from = new Array(target + 1).fill(-1);
+    best[0] = 0;
+    for (let a = 1; a <= target; a++) units.forEach((u, i) => { if (u <= a && best[a - u] + 1 < best[a]) { best[a] = best[a - u] + 1; from[a] = i; } });
+    if (best[target] === Infinity) return null;
     const out = [];
-    for (const p of avail) while (side >= p - 1e-9) { out.push(p); side -= p; }
-    return { perSide: out, leftover: Math.round(side * 100) / 100 };
+    for (let a = target; a > 0; a -= units[from[a]]) out.push(avail[from[a]]);
+    return { perSide: out.sort((x, y) => y - x), leftover: 0 };
+  }
+
+  // Rounds a weight to what can be loaded. mode 'plates' = nearest total your bar + plates can make
+  // (ties go down); '5' / '2.5' = nearest multiple.
+  const rounderCache = {};
+  function rounder(settings) {
+    settings = settings || {};
+    const mode = settings.roundMode || 'plates';
+    if (mode !== 'plates') { const step = +mode || 5; return (w) => Math.round(w / step) * step; }
+    const bar = settings.bar == null ? 45 : +settings.bar;
+    const avail = settings.plates && settings.plates.length ? settings.plates : DEFAULT_PLATES;
+    const key = bar + '|' + avail.join(',');
+    if (!rounderCache[key]) {
+      const U = 4, MAX = 400 * U, units = avail.map((p) => Math.round(p * U)), ok = new Uint8Array(MAX + 1);
+      ok[0] = 1;
+      for (let a = 1; a <= MAX; a++) for (const u of units) if (u <= a && ok[a - u]) { ok[a] = 1; break; }
+      const totals = [];
+      for (let a = 0; a <= MAX; a++) if (ok[a]) totals.push(bar + (2 * a) / U);
+      rounderCache[key] = (w) => {
+        if (w <= bar) return bar;
+        let best = totals[0];
+        for (const t of totals) { if (Math.abs(t - w) < Math.abs(best - w) - 1e-9) best = t; if (t > w + 60) break; }
+        return best;
+      };
+    }
+    return rounderCache[key];
   }
 
   function plateText(total, settings) {
@@ -107,8 +144,8 @@
     if (total < bar) return '';
     if (total === bar) return 'bar';
     const p = plates(total, bar, settings && settings.plates);
-    if (!p) return '';
-    return p.perSide.join('+') + (p.leftover ? ` (${p.leftover * 2} short)` : '');
+    if (!p) return 'can’t load';
+    return p.perSide.join('+');
   }
 
   const toDate = (s) => new Date(s + 'T12:00:00');
@@ -234,7 +271,7 @@
   function wendlerSets(tm, week, round) {
     const W = WEEKS[week];
     return W.pct.map((p, i) => ({
-      w: roundTo(tm * p, round), r: W.reps[i], pct: p,
+      w: roundTo(tm * p, round), ideal: half(tm * p), r: W.reps[i], pct: p,
       type: week === 4 ? 'deload' : (i === 2 && W.amrap ? 'amrap' : 'working'),
     }));
   }
@@ -252,12 +289,12 @@
 
   function supplementalSets(kind, tm, week, round) {
     if (kind === 'fsl' && week !== 4) {
-      const w = roundTo(tm * WEEKS[week].pct[0], round);
-      return [1, 2, 3].map(() => ({ w, r: 5, type: 'supplemental' }));
+      const w = roundTo(tm * WEEKS[week].pct[0], round), ideal = half(tm * WEEKS[week].pct[0]);
+      return [1, 2, 3].map(() => ({ w, ideal, r: 5, type: 'supplemental' }));
     }
     if (kind === 'bbb' && week !== 4) {
-      const w = roundTo(tm * 0.5, round);
-      return [1, 2, 3, 4, 5].map(() => ({ w, r: 10, type: 'supplemental' }));
+      const w = roundTo(tm * 0.5, round), ideal = half(tm * 0.5);
+      return [1, 2, 3, 4, 5].map(() => ({ w, ideal, r: 10, type: 'supplemental' }));
     }
     return [];
   }
@@ -401,7 +438,7 @@
   }
 
   function buildMainEntry(lift, tm, week, settings, supplemental, rand, prTarget) {
-    const round = settings.round || 5;
+    const round = rounder(settings);
     const main = wendlerSets(tm, week, round);
     const warm = warmupSets(main[0].w, tm, round, settings.bar);
     const supp = supplementalSets(supplemental, tm, week, round);
@@ -491,12 +528,13 @@
       }
       const entries = chosen.map((l) => {
         const tm = (plan && plan.tm[l]) || roundTo(((bestE1rm(sessions, l) || { e1rm: 135 }).e1rm) * 0.65, 5);
-        const top = roundTo(tm * (energy === 3 ? 0.85 : energy === 1 ? 0.7 : 0.8), settings.round);
-        const back = roundTo(top * 0.88, settings.round);
-        const warm = warmupSets(top, tm, settings.round, settings.bar);
+        const rd = rounder(settings), topPct = energy === 3 ? 0.85 : energy === 1 ? 0.7 : 0.8;
+        const top = roundTo(tm * topPct, rd);
+        const back = roundTo(tm * topPct * 0.88, rd);
+        const warm = warmupSets(top, tm, rd, settings.bar);
         return { lift: l, scheme: 'top set + back-offs', sets: warm.concat(
-          [{ w: top, r: 5, type: 'working', target: '5 @ RPE 7' }],
-          [1, 2, 3].map(() => ({ w: back, r: 5, type: 'working' }))),
+          [{ w: top, ideal: half(tm * topPct), r: 5, type: 'working', target: '5 @ RPE 7' }],
+          [1, 2, 3].map(() => ({ w: back, ideal: half(tm * topPct * 0.88), r: 5, type: 'working' }))),
           tip: `Work up to a crisp 5 at ~${top} (RPE 7, 3 left in the tank), then 3×5 at ${back}.` };
       });
       if (chosen.includes('squat')) entries.unshift(mobilityEntry(profile, chosen));
@@ -512,7 +550,7 @@
       const entries = [mobilityEntry(profile, ['squat']), metconEntry(ctx, rand, Math.max(10, minutes - 20))];
       if (minutes >= 45) {
         entries.push({ lift: 'Pause Squat (technique)', accessory: true, note: '3s pause at the bottom, own the position.',
-          sets: [1, 2, 3].map(() => ({ w: roundTo(Math.min(115, ((plan && plan.tm.squat) || 185) * 0.5), settings.round), r: 5, type: 'technique' })) });
+          sets: [1, 2, 3].map(() => ({ w: roundTo(Math.min(115, ((plan && plan.tm.squat) || 185) * 0.5), rounder(settings)), r: 5, type: 'technique' })) });
         entries.push(accessoryEntry(pick(ACCESSORIES.core, rand)));
       }
       const why = ['Low systemic stress. Builds the squat-depth mobility you flagged and your engine.'];
@@ -561,7 +599,7 @@
 
   const api = {
     LIFTS, MAIN, CATALOG, idFor, WEEKS, LAYOUTS, SORE_MAP, ACCESSORIES, METCONS,
-    roundTo, e1rm, repsToBeat, plates, plateText, daysBetween, todayISO, liftName, isMain,
+    roundTo, rounder, e1rm, repsToBeat, plates, plateText, daysBetween, todayISO, liftName, isMain,
     allSets, lastTrained, bestE1rm, heaviest, e1rmSeries, suggestTMs, liftHistory,
     wendlerSets, warmupSets, supplementalSets, newPlan, completePlanDay, endCycle, tmCheck,
     readiness, generate, sessionMinutes, claudeContext,
