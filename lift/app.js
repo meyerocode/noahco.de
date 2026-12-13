@@ -20,7 +20,7 @@
   let S = load();
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* persist any upgrade made while loading */ }
   let tab = S.live ? 'session' : 'today';
-  const VERSION = '2026-12-13.9'; // keep in step with sw.js and index.html
+  const VERSION = '2026-12-13.10'; // keep in step with sw.js and index.html
   let reloadPending = false;
   let liftEdit = false; // delete buttons in a lift's history are hidden until Edit is tapped
 
@@ -312,7 +312,7 @@
       return `<div class="hrow${x.deload ? ' dim' : ''}">
         <div class="hrow-main">
           <div class="hrow-date"><b>${fmtDate(x.date)}</b>${x.scheme ? ` <span class="pill sm">${esc(x.scheme)}</span>` : ''}${x.pr ? ' <span class="badge">PR</span>' : x.eraPr ? ' <span class="badge alt">best since return</span>' : ''}</div>
-          <div class="sets small">${compactSets(sets) || '–'}${x.rpe ? ` · RPE ${x.rpe}` : ''}${x.era === 'now' && x.volume ? ` · ${x.volume.toLocaleString()} lb vol` : ''}</div>
+          <div class="sets small">${compactSets(sets) || ''}${x.rpe ? ` · RPE ${x.rpe}` : ''}${x.era === 'now' && x.volume ? ` · ${x.volume.toLocaleString()} lb vol` : ''}</div>
           ${x.note ? `<div class="muted small">${esc(x.note)}</div>` : ''}
         </div>
         <div class="hrow-num">${x.top ? `<span class="num">${x.top.w}</span><span class="muted small">×${x.top.r}</span>${dl != null && dl !== 0 ? `<span class="delta ${dl > 0 ? 'up' : 'down'}">${dl > 0 ? '▲' : '▼'} ${Math.abs(dl)}</span>` : ''}${x.best ? `<span class="muted xs">e1RM ${x.best.e1rm}</span>` : ''}` : ''}</div>
@@ -334,11 +334,11 @@
         </div>
         <div class="chips" style="margin-top:6px">${chip('Top weight', metric === 'top', 'data-action="metric" data-v="top"')}${chip('Est. 1RM', metric === 'e1rm', 'data-action="metric" data-v="e1rm"')}</div>
         ${sparkline(series, r, { h: 170, labels: true, label: `${E.liftName(l)} ${metric === 'e1rm' ? 'estimated 1RM' : 'top weight'} over time` })}
-        <p class="muted small">Each point is one training day's ${metric === 'e1rm' ? 'best set as an estimated 1RM' : 'heaviest completed set'}. Deloads are left off the chart.</p>` : '<p class="muted small">No weighted sets logged, so there’s nothing to chart.</p>'}
+        <p class="muted small">Each point is one training day's ${metric === 'e1rm' ? 'best set as an estimated 1RM' : 'heaviest completed set'}. Deloads are left off the chart.</p>` : `<p class="muted small">${l === 'metcon' ? 'Conditioning workouts, with the result and your notes. Nothing to chart.' : 'No weighted sets logged, so there’s nothing to chart.'}</p>`}
       </section>
       <section class="card">
         <div class="between"><h3>History</h3><button class="btn small ${liftEdit ? 'primary' : 'ghost'}" data-action="lift-edit">${liftEdit ? 'Done' : 'Edit'}</button></div>
-        <p class="muted small">Number on the right is the heaviest weight you lifted that day (×reps); ▲▼ is the change from the previous session. PR = heaviest ever. The small e1RM is the estimated one-rep max, for reference.</p>
+        ${weighted ? '<p class="muted small">Number on the right is the heaviest weight you lifted that day (×reps); ▲▼ is the change from the previous session. PR = heaviest ever. The small e1RM is the estimated one-rep max, for reference.</p>' : ''}
         ${group('now', 'Since returning')}${group('before', 'Before the layoff')}
         ${rows.length ? '' : '<p class="muted">No history for this lift.</p>'}
       </section>`;
