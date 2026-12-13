@@ -524,7 +524,7 @@
       case 'tm-bump': S.plan.tm[d.l] = +d.v; toast(`${E.LIFTS[d.l].name} TM → ${d.v}`); break;
       case 'plan-end': if (!confirm('End the current plan? History is kept.')) return; S.plan.active = false; break;
       case 's-day': { const v = +d.v, td = S.settings.trainDays; S.settings.trainDays = td.includes(v) ? td.filter((x) => x !== v) : td.concat(v).sort(); break; }
-      case 'export': { download(`lift-backup-${E.todayISO()}.json`, JSON.stringify(Object.assign({ schema: 'lift-log/v1' }, S), null, 1)); S.settings.lastBackup = E.todayISO(); break; }
+      case 'export': { download(`lift-backup-${E.todayISO()}.json`, JSON.stringify(payload(), null, 1)); S.settings.lastBackup = E.todayISO(); break; }
       case 'import-paste': importData($('#paste').value); return;
       case 'unlock': {
         const pass = $('#unlock-pass').value; if (!pass) return;
