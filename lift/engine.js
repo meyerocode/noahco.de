@@ -1,4 +1,4 @@
-/* Lift engine: pure functions, no DOM. Works in the browser (window.LiftEngine) and in Node (require). */
+/* Lift Heavy engine: pure functions, no DOM. Works in the browser (window.LiftEngine) and in Node (require). */
 (function (root) {
   'use strict';
 
@@ -438,7 +438,7 @@
   function claudeContext(state) {
     const { sessions, plan, settings, profile } = state;
     const lines = [];
-    lines.push('# My lifting context (exported from my lift app)');
+    lines.push('# My lifting context (exported from Lift Heavy)');
     lines.push(`Date: ${todayISO()} · Units: ${settings.unit || 'lb'} · Restarted training: ${settings.restartDate}`);
     if (profile && profile.limiters && profile.limiters.length) lines.push('Limiters: ' + profile.limiters.join(' | '));
     lines.push('', '## Bests');
