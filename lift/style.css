@@ -165,3 +165,8 @@ input[type="date"]::-webkit-calendar-picker-indicator { margin-left: 2px; opacit
 .hrow-del { grid-column: 2; justify-self: end; align-self: end; padding: 5px 10px; }
 .badge { display: inline-block; font-size: 10px; font-weight: 800; letter-spacing: 0.04em; padding: 2px 6px; border-radius: 6px; background: var(--accent); color: var(--accent-ink); vertical-align: 1px; }
 .badge.alt { background: transparent; color: var(--accent); border: 1px solid var(--accent); font-weight: 700; }
+
+/* exact (unrounded) weights */
+.ideal { color: var(--muted); font-size: 0.78em; font-weight: 400; }
+.set .plates .ideal { display: block; font-size: 10px; }
+.tbl .ideal { display: block; font-size: 10px; }
