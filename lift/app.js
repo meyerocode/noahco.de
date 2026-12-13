@@ -13,7 +13,8 @@
     v: 1,
     settings: { unit: 'lb', round: 5, bar: 45, plates: [45, 35, 25, 10, 5, 2.5], trainDays: [2, 4, 6], minutes: 60, restartDate: E.todayISO(), lastBackup: null },
     profile: { limiters: [] },
-    sessions: [], plan: null, live: null,
+    sessions: [], plan: null, live: null, deleted: [], updatedAt: 0,
+    sync: { pass: null, token: null, repo: 'meyerocode/noahco.de', branch: 'main', path: 'lift/data/history.enc.json', lastPush: null, lastPull: null, lastHash: null },
     today: { minutes: null, energy: 2, sore: [], seed: 1, date: null },
   });
   let S = load();
@@ -24,12 +25,12 @@
       const raw = JSON.parse(localStorage.getItem(KEY));
       if (raw && raw.v === 1) {
         const d = defaults();
-        return Object.assign(d, raw, { settings: Object.assign(d.settings, raw.settings), today: Object.assign(d.today, raw.today) });
+        return Object.assign(d, raw, { settings: Object.assign(d.settings, raw.settings), today: Object.assign(d.today, raw.today), sync: Object.assign(d.sync, raw.sync) });
       }
     } catch (e) { /* fall through */ }
     return defaults();
   }
-  function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
+  function save(touch) { if (touch !== false) S.updatedAt = Date.now(); localStorage.setItem(KEY, JSON.stringify(S)); }
   function engineState() { return { sessions: S.sessions, plan: S.plan, settings: S.settings, profile: S.profile }; }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
@@ -67,6 +68,12 @@
   }
 
   function onboarding() {
+    if (vaultEnv) return `<section class="card hero">
+      <h2>Unlock</h2>
+      <p>Your history is stored encrypted in the repo. Enter your passphrase to decrypt it on this device.</p>
+      <input type="password" id="unlock-pass" placeholder="Passphrase" autocomplete="current-password">
+      <button class="btn primary wide" data-action="unlock">Unlock</button>
+      <p class="muted small">New here? <button class="link" data-action="skip-vault">Start without it</button></p></section>`;
     return `<section class="card hero">
       <h2>Load your history</h2>
       <p>Import your history file (JSON) to start with your past numbers, training maxes and limiters. It stays on this device. Nothing is uploaded.</p>
@@ -292,6 +299,7 @@
       <section class="card"><h2>Limiters &amp; notes</h2>
         <p class="muted small">One per line. The generator reads these (e.g. "squat" adds hip/ankle prep).</p>
         <textarea rows="4" data-action="limiters">${esc((S.profile.limiters || []).join('\n'))}</textarea></section>
+      ${syncCard()}
       <section class="card"><h2>Data</h2>
         <p class="muted small">Everything is stored in this browser only. On iPhone, add this page to your Home Screen, or Safari may clear the data after a week without visits. Last backup: <b>${st.lastBackup ? fmtDate(st.lastBackup) : 'never'}</b>.</p>
         <div class="row wrap">
@@ -302,6 +310,94 @@
         <textarea id="paste" rows="3" placeholder="…or paste history JSON here"></textarea>
         <button class="btn wide" data-action="import-paste">Import pasted JSON</button>
         <button class="btn ghost danger wide" data-action="wipe">Erase all data on this device</button></section>`;
+  }
+
+  function syncCard() {
+    const y = S.sync;
+    const when = (t) => (t ? new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never');
+    return `<section class="card"><h2>Repo sync (encrypted)</h2>
+      <p class="muted small">Encrypted on this device (AES-256) before it's committed to <b>${esc(y.repo)}</b> at <code>${esc(y.path)}</code>. The repo holds ciphertext only. Without the passphrase the repo copy can't be opened, by anyone, including you.</p>
+      <label>Passphrase <input type="password" id="sy-pass" autocomplete="new-password" placeholder="${y.pass ? '•••••••• (set; type to change)' : 'long and memorable, 4+ words'}"></label>
+      <label>GitHub token <span class="small">(<a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained</a>: only this repo, Contents read &amp; write)</span>
+        <input type="password" id="sy-token" autocomplete="off" placeholder="${y.token ? '•••••••• (set)' : 'github_pat_…'}"></label>
+      <button class="btn primary wide" data-action="sync-save">Save</button>
+      <div class="row wrap" style="margin-top:8px"><button class="btn small" data-action="sync-now" ${y.pass && y.token ? '' : 'disabled'}>Sync now</button>
+        <button class="btn small ghost" data-action="sync-forget">Forget token &amp; passphrase here</button></div>
+      <p class="muted small">Saved to repo: ${when(y.lastPush)} · Pulled: ${when(y.lastPull)}${y.pass && !y.token ? ' · read-only (no token): pulls from the site, can’t save' : ''}</p></section>`;
+  }
+
+  // ---------- encrypted repo sync ----------
+  const V = window.LiftVault;
+  let vaultEnv = null;
+  const hash = (str) => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return h; };
+  function payload() {
+    const settings = Object.assign({}, S.settings); delete settings.lastBackup;
+    return { schema: 'lift-log/v1', updatedAt: S.updatedAt, sessions: S.sessions, plan: S.plan, profile: S.profile, settings, deleted: S.deleted };
+  }
+  // Merge a decrypted remote copy into local state. Sessions are unioned by id (deletions travel as tombstones);
+  // plan/profile/settings come from whichever side changed last.
+  function mergeRemote(r) {
+    const tomb = new Set([...(S.deleted || []), ...(r.deleted || [])]);
+    const remoteNewer = (r.updatedAt || 0) > (S.updatedAt || 0);
+    const [base, other] = remoteNewer ? [r.sessions || [], S.sessions] : [S.sessions, r.sessions || []];
+    const ids = new Set(base.map((x) => x.id));
+    const before = JSON.stringify(S.sessions.map((x) => x.id).sort());
+    S.sessions = base.concat(other.filter((x) => !ids.has(x.id))).filter((x) => !tomb.has(x.id));
+    S.deleted = [...tomb];
+    if (remoteNewer) {
+      if (r.plan) S.plan = r.plan;
+      if (r.profile) S.profile = r.profile;
+      if (r.settings) S.settings = Object.assign(S.settings, r.settings);
+      S.updatedAt = r.updatedAt;
+    }
+    return remoteNewer || before !== JSON.stringify(S.sessions.map((x) => x.id).sort());
+  }
+  function ghUrl() { return `https://api.github.com/repos/${S.sync.repo}/contents/${S.sync.path}`; }
+  function ghHeaders() { return { Authorization: `Bearer ${S.sync.token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }; }
+  async function fetchRemote() {
+    if (S.sync.token) {
+      const r = await fetch(`${ghUrl()}?ref=${encodeURIComponent(S.sync.branch)}&t=${Date.now()}`, { headers: ghHeaders(), cache: 'no-store' });
+      if (r.status === 404) return null;
+      if (!r.ok) throw new Error(`GitHub ${r.status}${r.status === 401 || r.status === 403 ? ': check the token' : ''}`);
+      const j = await r.json();
+      return { env: JSON.parse(V.fromB64Text(j.content)), sha: j.sha };
+    }
+    const r = await fetch('data/history.enc.json', { cache: 'no-store' });
+    return r.ok ? { env: await r.json(), sha: null } : null;
+  }
+  async function pull(quiet) {
+    if (!S.sync.pass || !V) return;
+    try {
+      const rem = await fetchRemote(); if (!rem) return;
+      const changed = mergeRemote(await V.open(rem.env, S.sync.pass));
+      S.sync.lastPull = Date.now(); save(false);
+      if (changed && tab !== 'session') render();
+    } catch (e) { if (!quiet) toast('Sync: ' + esc(e.message), 6000); }
+  }
+  let pushTimer = null;
+  function queuePush() {
+    if (!S.sync.pass || !S.sync.token) return;
+    clearTimeout(pushTimer); pushTimer = setTimeout(() => push({ quiet: true }), 3000);
+  }
+  async function push(opts) {
+    opts = opts || {};
+    const y = S.sync;
+    if (!y.pass || !y.token) { toast('Set a passphrase and token first.'); return; }
+    try {
+      const rem = await fetchRemote();
+      // Merge first so another device's sessions are never overwritten
+      if (rem && !opts.rekey) mergeRemote(await V.open(rem.env, y.pass));
+      const plain = JSON.stringify(payload());
+      if (opts.quiet && rem && hash(plain) === y.lastHash) return;
+      const env = await V.seal(payload(), y.pass);
+      const body = { message: `lift: encrypted sync ${E.todayISO()}`, content: V.toB64Text(JSON.stringify(env, null, 1)), branch: y.branch };
+      if (rem && rem.sha) body.sha = rem.sha;
+      const r = await fetch(ghUrl(), { method: 'PUT', headers: ghHeaders(), body: JSON.stringify(body) });
+      if (!r.ok) throw new Error(`GitHub ${r.status}${r.status === 401 || r.status === 403 ? ': check the token' : r.status === 409 ? ': conflict, try again' : ''}`);
+      y.lastPush = Date.now(); y.lastPull = y.lastPush; y.lastHash = hash(plain); save(false);
+      if (!opts.quiet) toast('Encrypted copy saved to the repo.');
+      if (tab === 'settings') render();
+    } catch (e) { toast('Sync failed: ' + esc(e.message), 7000); }
   }
 
   // ---------- actions ----------
@@ -342,7 +438,7 @@
         if (!prior || E.e1rm(r.w, r.r) > prior.e1rm) msgs.push(`🏅 ${E.LIFTS[l].name} rep PR since returning: ${r.w}×${r.r} (e1RM ${Math.round(E.e1rm(r.w, r.r))})`);
       }
     }
-    S.live = null; tab = 'today'; save(); render(); toast(msgs.join('<br>'), 7000);
+    S.live = null; tab = 'today'; save(); render(); toast(msgs.join('<br>'), 7000); queuePush();
   }
 
   function importData(text) {
@@ -358,7 +454,7 @@
     }
     if (d.plan && !S.plan) S.plan = d.plan; // full backup restore
     if (!S.plan) S.plan = E.newPlan(E.suggestTMs(S.sessions, S.settings.restartDate), { date: E.todayISO() });
-    save(); tab = 'today'; render();
+    save(); tab = 'today'; render(); queuePush();
     toast(`Imported ${added} session${added === 1 ? '' : 's'}${sessions.length - added ? ` (${sessions.length - added} already here)` : ''}. Training maxes set from your history; review them in Plan.`, 6000);
   }
 
@@ -376,7 +472,7 @@
   document.addEventListener('click', (ev) => {
     const b = ev.target.closest('[data-action],[data-tab]');
     if (!b) return;
-    if (b.tagName === 'NAV' || b.closest('nav')) { tab = b.dataset.tab; render(); return; }
+    if (b.dataset.tab && !b.dataset.action) { tab = b.dataset.tab; render(); return; }
     const a = b.dataset.action, d = b.dataset;
     const t = S.today;
     const L = S.live;
@@ -415,11 +511,11 @@
         const entry = { lift: liftIdFromName(name), sets: Array.from({ length: n }, () => ({ w: w ? +w : null, r: +r, type: 'working' })) };
         if ($('#q-rpe').value) entry.rpe = +$('#q-rpe').value;
         if ($('#q-note').value.trim()) entry.note = $('#q-note').value.trim();
-        s.entries.push(entry); save(); render(); toast(`Logged ${esc(name)} ${n}×${r}${w ? ' @ ' + w : ''}.`); return;
+        s.entries.push(entry); save(); render(); queuePush(); toast(`Logged ${esc(name)} ${n}×${r}${w ? ' @ ' + w : ''}.`); return;
       }
       case 'del-entry': {
         const s = S.sessions.find((x) => x.id === d.id); if (!s || !confirm('Delete this entry?')) return;
-        s.entries.splice(+d.e, 1); if (!s.entries.length) S.sessions = S.sessions.filter((x) => x !== s); break;
+        s.entries.splice(+d.e, 1); if (!s.entries.length) { S.sessions = S.sessions.filter((x) => x !== s); S.deleted.push(s.id); } break;
       }
       case 'plan-start': {
         const tms = {}; E.MAIN.forEach((l) => { tms[l] = +$('#tm-' + l).value; });
@@ -430,11 +526,40 @@
       case 's-day': { const v = +d.v, td = S.settings.trainDays; S.settings.trainDays = td.includes(v) ? td.filter((x) => x !== v) : td.concat(v).sort(); break; }
       case 'export': { download(`lift-backup-${E.todayISO()}.json`, JSON.stringify(Object.assign({ schema: 'lift-log/v1' }, S), null, 1)); S.settings.lastBackup = E.todayISO(); break; }
       case 'import-paste': importData($('#paste').value); return;
+      case 'unlock': {
+        const pass = $('#unlock-pass').value; if (!pass) return;
+        b.disabled = true; b.textContent = 'Decrypting…';
+        V.open(vaultEnv, pass).then((data) => {
+          S.sync.pass = pass; mergeRemote(data); S.sync.lastPull = Date.now(); save(false); tab = 'today'; render();
+          toast(`Unlocked: ${S.sessions.length} sessions. Add a GitHub token in Settings to save back to the repo from this device.`, 6000);
+        }).catch((e) => { b.disabled = false; b.textContent = 'Unlock'; toast(esc(e.message)); });
+        return;
+      }
+      case 'skip-vault': vaultEnv = null; break;
+      case 'sync-save': {
+        const pass = $('#sy-pass').value, token = $('#sy-token').value.trim();
+        if (pass && pass.length < 12) { toast('Use at least 12 characters. A few random words works well.'); return; }
+        const rekey = !!(pass && S.sync.pass && pass !== S.sync.pass);
+        if (rekey && !confirm('Change the passphrase? The repo copy will be re-encrypted with the new one.')) return;
+        (async () => {
+          if (rekey) await pull(); // read the repo with the old passphrase first
+          if (pass) S.sync.pass = pass;
+          if (token) S.sync.token = token;
+          save(false); render();
+          if (S.sync.pass && S.sync.token) await push({ rekey });
+          else toast('Saved on this device.');
+        })();
+        return;
+      }
+      case 'sync-now': pull(true).then(() => push()); return;
+      case 'sync-forget': if (!confirm('Remove the token and passphrase from this device? Your logged data stays.')) return; S.sync.pass = null; S.sync.token = null; S.sync.lastHash = null; save(false); break;
       case 'copy-context': copy(E.claudeContext(engineState())); return;
       case 'wipe': if (!confirm('Erase ALL lift data on this device? Export a backup first.')) return; localStorage.removeItem(KEY); S = defaults(); tab = 'today'; break;
       default: return;
     }
-    save(); render();
+    const uiOnly = ['goto', 't-min', 't-energy', 't-sore', 'shuffle', 'toggle', 'add-set', 'rpe', 'add-ex', 'discard', 'skip-vault', 'sync-forget'].includes(a);
+    save(!uiOnly); render();
+    if (!uiOnly) queuePush();
   });
 
   document.addEventListener('change', (ev) => {
@@ -449,7 +574,7 @@
     else if (d.action === 's-set') S.settings[d.k] = d.k === 'restartDate' ? el.value : +el.value;
     else if (d.action === 'limiters') S.profile.limiters = el.value.split('\n').map((x) => x.trim()).filter(Boolean);
     else return;
-    save(); render();
+    save(); render(); queuePush();
   });
 
   // Live-session typing: update state without re-rendering (keeps focus)
@@ -464,9 +589,13 @@
       if (d.field === 'w') { const p = el.parentElement.querySelector('.plates'); if (p) p.textContent = E.plateText(+el.value, S.settings); }
       if (!s.done && d.field === 'r' && el.value) { s.done = true; el.parentElement.classList.add('done'); el.parentElement.querySelector('.check').textContent = '✓'; }
     }
-    save();
+    save(false);
   });
 
   render();
+  if (S.sync.pass) pull(true);
+  else if (!S.sessions.length) fetch('data/history.enc.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))
+    .then((j) => { if (j && j.format === 'lift-vault/v1') { vaultEnv = j; if (!S.sessions.length) render(); } }).catch(() => {});
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.sync.pass) pull(true); });
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
