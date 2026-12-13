@@ -20,7 +20,7 @@
   let S = load();
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* persist any upgrade made while loading */ }
   let tab = S.live ? 'session' : 'today';
-  const VERSION = '2026-12-13.11'; // keep in step with sw.js and index.html
+  const VERSION = '2026-12-13.12'; // keep in step with sw.js and index.html
   let reloadPending = false;
   let liftEdit = false; // delete buttons in a lift's history are hidden until Edit is tapped
 
@@ -423,7 +423,7 @@
   const hash = (str) => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return h; };
   function payload() {
     const settings = Object.assign({}, S.settings); delete settings.lastBackup;
-    return { schema: 'lift-log/v1', updatedAt: S.updatedAt, sessions: S.sessions, plan: S.plan, profile: S.profile, settings, deleted: S.deleted };
+    return { schema: 'lift-log/v1', updatedAt: S.updatedAt, sessions: S.sessions, plan: S.plan, profile: S.profile, settings, deleted: S.deleted, applied: S.applied || [] };
   }
   // Merge a decrypted remote copy into local state. Sessions are unioned by id (deletions travel as tombstones);
   // plan/profile/settings come from whichever side changed last.
@@ -435,6 +435,7 @@
     const before = JSON.stringify(S.sessions.map((x) => x.id).sort());
     S.sessions = base.concat(other.filter((x) => !ids.has(x.id))).filter((x) => !tomb.has(x.id));
     S.deleted = [...tomb];
+    S.applied = [...new Set([...(S.applied || []), ...(r.applied || [])])];
     if (remoteNewer) {
       if (r.plan) S.plan = r.plan;
       if (r.profile) S.profile = r.profile;
@@ -504,7 +505,7 @@
       await fetch(`${base}/${encodeURIComponent(f.name)}`, { method: 'DELETE', headers: ghHeaders(),
         body: JSON.stringify({ message: `lift-heavy: imported inbox/${f.name}`, sha: f.sha, branch: S.sync.branch }) }).catch(() => {});
     }
-    toast(`Inbox: imported ${added} new session${added === 1 ? '' : 's'} from ${done.map((f) => esc(f.name)).join(', ')}.`, 6000);
+    if (added) toast(`Inbox: imported ${added} new session${added === 1 ? '' : 's'} from ${done.map((f) => esc(f.name)).join(', ')}.`, 6000);
     return done.length;
   }
   let pushTimer = null;
@@ -548,6 +549,7 @@
       const sets = e.sets.filter((s) => s.done).map((s) => {
         const o = { w: s.w === '' || s.w == null ? null : +s.w, r: s.r === '' || s.r == null ? null : +s.r, type: s.type };
         if (s.target && (s.type === 'mobility' || s.type === 'metcon' || o.r == null)) o.target = s.target;
+        if (s.planned != null) o.planned = s.planned;
         return o;
       });
       const out = { lift: e.lift, sets };
@@ -635,6 +637,7 @@
       L.entries.forEach((e) => e.sets.forEach((x) => { if (x.type === 'amrap') x.planR = x.r; }));
     } else L = { title: rec.title || 'Workout', kind: 'free', entries: [] };
     L.id = rec.id; L.date = rec.date;
+    if (snap) for (const se of rec.entries) { const le = L.entries.find((x) => x.lift === se.lift); if (le && se.note) le.userNote = se.note; }
     if (!reopenPlan) { L.kind = 'free'; delete L.planDay; }
     if (!snap) {
       // overlay saved sets onto the matching planned sets, in order; anything else is appended
@@ -655,6 +658,35 @@
     toast('Workout reopened. Your saved sets are checked off.' + planNote, 6000);
   }
 
+  // Corrections (from the inbox): fix data already logged. Applied once per id; the ids sync with the log.
+  //   { id, op: 'plate-swap', date, lift, from: 45, to: 35, note }: those plates were really `to`,
+  //   so each set loses 2×(from−to) per `from` plate in its plate breakdown. Planned weight kept as `planned`.
+  function applyCorrection(c) {
+    S.applied = S.applied || [];
+    if (!c || !c.id || S.applied.includes(c.id)) return 0;
+    let n = 0;
+    if (c.op === 'plate-swap') {
+      const fix = (st) => {
+        if (st.w == null || st.planned != null) return;
+        const pl = E.plates(+st.w, S.settings.bar, S.settings.plates);
+        const k = pl ? pl.perSide.filter((x) => x === c.from).length : 0;
+        if (!k) return;
+        st.planned = +st.w; st.w = +st.w - 2 * k * (c.from - c.to); n++;
+      };
+      const entries = S.sessions.filter((x) => x.date === c.date).flatMap((x) => x.entries)
+        .concat(S.live && S.live.date === c.date ? S.live.entries : []).filter((e) => e.lift === c.lift);
+      for (const e of entries) {
+        const before = n; e.sets.forEach(fix);
+        if (n > before && c.note) { const k = S.live && S.live.entries.includes(e) ? 'userNote' : 'note'; e[k] = [e[k], c.note].filter(Boolean).join(' · '); }
+      }
+      if (S.reopen && S.reopen.live && S.reopen.live.date === c.date) for (const e of S.reopen.live.entries) if (e.lift === c.lift) e.sets.forEach(fix);
+      if (S.plan) for (const a of S.plan.amraps || []) if (a.date === c.date && a.lift === c.lift) fix(a);
+    }
+    S.applied.push(c.id);
+    if (n) toast(`Corrected ${n} ${esc(E.liftName(c.lift))} set${n === 1 ? '' : 's'} on ${fmtDate(c.date)}.`, 6000);
+    return n;
+  }
+
   // Merge an import (history file, backup or inbox drop). Sessions are added by id; existing ones win.
   function mergeImport(d) {
     const sessions = d.sessions || [];
@@ -669,6 +701,7 @@
       for (const k of ['restartDate', 'unit', 'trainDays', 'minutes', 'round', 'bar']) if (d.settings[k] != null) S.settings[k] = d.settings[k];
     }
     if (d.plan && !S.plan) S.plan = d.plan; // full backup restore
+    if (Array.isArray(d.corrections)) for (const c of d.corrections) applyCorrection(c);
     if (!S.plan && S.sessions.length) S.plan = E.newPlan(E.suggestTMs(S.sessions, S.settings.restartDate), { date: E.todayISO() });
     return { added, total: sessions.length };
   }
