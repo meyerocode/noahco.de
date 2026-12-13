@@ -14,7 +14,7 @@
     settings: { unit: 'lb', round: 5, bar: 45, plates: [45, 35, 25, 10, 5, 2.5], trainDays: [2, 4, 6], minutes: 60, restartDate: E.todayISO(), lastBackup: null },
     profile: { limiters: [] },
     sessions: [], plan: null, live: null, deleted: [], updatedAt: 0,
-    sync: { pass: null, token: null, repo: 'meyerocode/noahco.de', branch: 'main', path: 'lift/data/history.enc.json', lastPush: null, lastPull: null, lastHash: null },
+    sync: { pass: null, token: null, repo: 'meyerocode/lift-data', branch: 'main', path: 'history.enc.json', lastPush: null, lastPull: null, lastHash: null },
     today: { minutes: null, energy: 2, sore: [], seed: 1, date: null },
   });
   let S = load();
@@ -25,6 +25,8 @@
       const raw = JSON.parse(localStorage.getItem(KEY));
       if (raw && raw.v === 1) {
         const d = defaults();
+        // Data used to sync into the site repo; it now lives in its own repo so the token can't touch the site
+        if (raw.sync && raw.sync.repo === 'meyerocode/noahco.de') Object.assign(raw.sync, { repo: d.sync.repo, path: d.sync.path, lastHash: null });
         return Object.assign(d, raw, { settings: Object.assign(d.settings, raw.settings), today: Object.assign(d.today, raw.today), sync: Object.assign(d.sync, raw.sync) });
       }
     } catch (e) { /* fall through */ }
@@ -68,16 +70,16 @@
   }
 
   function onboarding() {
-    if (vaultEnv) return `<section class="card hero">
-      <h2>Unlock</h2>
-      <p>Your history is stored encrypted in the repo. Enter your passphrase to decrypt it on this device.</p>
-      <input type="password" id="unlock-pass" placeholder="Passphrase" autocomplete="current-password">
-      <button class="btn primary wide" data-action="unlock">Unlock</button>
-      <p class="muted small">New here? <button class="link" data-action="skip-vault">Start without it</button></p></section>`;
     return `<section class="card hero">
-      <h2>Load your history</h2>
-      <p>Import your history file (JSON) to start with your past numbers, training maxes and limiters. It stays on this device. Nothing is uploaded.</p>
-      <div class="row"><label class="btn primary">Import file<input type="file" accept=".json,application/json" data-action="import-file" hidden></label>
+      <h2>Already synced on another device?</h2>
+      <p>Connect to your encrypted data in <b>${esc(S.sync.repo)}</b>.</p>
+      <input type="password" id="unlock-pass" placeholder="Passphrase" autocomplete="current-password">
+      <input type="password" id="unlock-token" placeholder="GitHub token (github_pat_…)" autocomplete="off" style="margin-top:8px">
+      <button class="btn primary wide" data-action="unlock">Connect &amp; unlock</button></section>
+    <section class="card">
+      <h2>First time here</h2>
+      <p class="muted">Import your history file (JSON), then set up sync in Settings ⚙︎.</p>
+      <div class="row wrap"><label class="btn primary">Import file<input type="file" accept=".json,application/json" data-action="import-file" hidden></label>
       <button class="btn" data-action="goto" data-tab="settings">Paste JSON</button>
       <button class="btn ghost" data-action="fresh">Start fresh</button></div></section>`;
   }
@@ -316,9 +318,10 @@
     const y = S.sync;
     const when = (t) => (t ? new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never');
     return `<section class="card"><h2>Repo sync (encrypted)</h2>
-      <p class="muted small">Encrypted on this device (AES-256) before it's committed to <b>${esc(y.repo)}</b> at <code>${esc(y.path)}</code>. The repo holds ciphertext only. Without the passphrase the repo copy can't be opened, by anyone, including you.</p>
+      <p class="muted small">Encrypted on this device (AES-256) before it's committed to a separate data repo, so the token never needs access to the site. The repo holds ciphertext only; without the passphrase nobody can open it, including you.</p>
+      <label>Data repo <input value="${esc(y.repo)}" data-action="s-repo" autocomplete="off" spellcheck="false"></label>
       <label>Passphrase <input type="password" id="sy-pass" autocomplete="new-password" placeholder="${y.pass ? '•••••••• (set; type to change)' : 'long and memorable, 4+ words'}"></label>
-      <label>GitHub token <span class="small">(<a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained</a>: only this repo, Contents read &amp; write)</span>
+      <label>GitHub token <span class="small">(<a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained</a>: only <b>${esc(y.repo)}</b>, Contents read &amp; write)</span>
         <input type="password" id="sy-token" autocomplete="off" placeholder="${y.token ? '•••••••• (set)' : 'github_pat_…'}"></label>
       <button class="btn primary wide" data-action="sync-save">Save</button>
       <div class="row wrap" style="margin-top:8px"><button class="btn small" data-action="sync-now" ${y.pass && y.token ? '' : 'disabled'}>Sync now</button>
@@ -328,7 +331,6 @@
 
   // ---------- encrypted repo sync ----------
   const V = window.LiftVault;
-  let vaultEnv = null;
   const hash = (str) => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return h; };
   function payload() {
     const settings = Object.assign({}, S.settings); delete settings.lastBackup;
@@ -362,7 +364,7 @@
       const j = await r.json();
       return { env: JSON.parse(V.fromB64Text(j.content)), sha: j.sha };
     }
-    const r = await fetch('data/history.enc.json', { cache: 'no-store' });
+    const r = await fetch(`https://raw.githubusercontent.com/${S.sync.repo}/${S.sync.branch}/${S.sync.path}?t=${Date.now()}`, { cache: 'no-store' });
     return r.ok ? { env: await r.json(), sha: null } : null;
   }
   async function pull(quiet) {
@@ -527,15 +529,18 @@
       case 'export': { download(`lift-backup-${E.todayISO()}.json`, JSON.stringify(payload(), null, 1)); S.settings.lastBackup = E.todayISO(); break; }
       case 'import-paste': importData($('#paste').value); return;
       case 'unlock': {
-        const pass = $('#unlock-pass').value; if (!pass) return;
-        b.disabled = true; b.textContent = 'Decrypting…';
-        V.open(vaultEnv, pass).then((data) => {
+        const pass = $('#unlock-pass').value, token = $('#unlock-token').value.trim();
+        if (!pass || !token) { toast('Passphrase and token, both.'); return; }
+        b.disabled = true; b.textContent = 'Connecting…';
+        S.sync.token = token;
+        fetchRemote().then(async (rem) => {
+          if (!rem) { S.sync.pass = pass; save(false); toast('Connected, but nothing is synced yet. Import your history file and it will sync.', 6000); render(); return; }
+          const data = await V.open(rem.env, pass);
           S.sync.pass = pass; mergeRemote(data); S.sync.lastPull = Date.now(); save(false); tab = 'today'; render();
-          toast(`Unlocked: ${S.sessions.length} sessions. Add a GitHub token in Settings to save back to the repo from this device.`, 6000);
-        }).catch((e) => { b.disabled = false; b.textContent = 'Unlock'; toast(esc(e.message)); });
+          toast(`Unlocked: ${S.sessions.length} sessions.`);
+        }).catch((e) => { S.sync.token = null; b.disabled = false; b.textContent = 'Connect & unlock'; toast(esc(e.message), 6000); });
         return;
       }
-      case 'skip-vault': vaultEnv = null; break;
       case 'sync-save': {
         const pass = $('#sy-pass').value, token = $('#sy-token').value.trim();
         if (pass && pass.length < 12) { toast('Use at least 12 characters. A few random words works well.'); return; }
@@ -557,7 +562,7 @@
       case 'wipe': if (!confirm('Erase ALL lift data on this device? Export a backup first.')) return; localStorage.removeItem(KEY); S = defaults(); tab = 'today'; break;
       default: return;
     }
-    const uiOnly = ['goto', 't-min', 't-energy', 't-sore', 'shuffle', 'toggle', 'add-set', 'rpe', 'add-ex', 'discard', 'skip-vault', 'sync-forget'].includes(a);
+    const uiOnly = ['goto', 't-min', 't-energy', 't-sore', 'shuffle', 'toggle', 'add-set', 'rpe', 'add-ex', 'discard', 'sync-forget'].includes(a);
     save(!uiOnly); render();
     if (!uiOnly) queuePush();
   });
@@ -572,6 +577,7 @@
     else if (d.action === 'plan-deload') S.plan.deload = el.value === '1';
     else if (d.action === 'plan-layout') { S.plan.layout = el.value; S.plan.days = E.LAYOUTS[el.value].days.map((x) => x.slice()); S.plan.done = []; }
     else if (d.action === 's-set') S.settings[d.k] = d.k === 'restartDate' ? el.value : +el.value;
+    else if (d.action === 's-repo') { S.sync.repo = el.value.trim(); S.sync.lastHash = null; save(false); render(); return; }
     else if (d.action === 'limiters') S.profile.limiters = el.value.split('\n').map((x) => x.trim()).filter(Boolean);
     else return;
     save(); render(); queuePush();
@@ -594,8 +600,6 @@
 
   render();
   if (S.sync.pass) pull(true);
-  else if (!S.sessions.length) fetch('data/history.enc.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))
-    .then((j) => { if (j && j.format === 'lift-vault/v1') { vaultEnv = j; if (!S.sessions.length) render(); } }).catch(() => {});
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.sync.pass) pull(true); });
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
