@@ -1,6 +1,6 @@
 // Lift Heavy service worker: network-first so updates land right away, cache as an offline
 // fallback for gyms with no signal. Bump VERSION on each release (it also shows in Settings).
-const VERSION = '2026-12-13.10';
+const VERSION = '2026-12-13.11';
 const CACHE = 'lift-heavy-' + VERSION;
 const SHELL = ['./', 'index.html', 'style.css', 'engine.js', 'vault.js', 'app.js', 'manifest.webmanifest', 'icon.svg'];
 self.addEventListener('install', (e) => {
