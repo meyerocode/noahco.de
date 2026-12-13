@@ -170,3 +170,5 @@ input[type="date"]::-webkit-calendar-picker-indicator { margin-left: 2px; opacit
 .ideal { color: var(--muted); font-size: 0.78em; font-weight: 400; }
 .set .plates .ideal { display: block; font-size: 10px; }
 .tbl .ideal { display: block; font-size: 10px; }
+.muted.xs, .xs { font-size: 11px; }
+.hrow-num .small { line-height: 1.1; }
