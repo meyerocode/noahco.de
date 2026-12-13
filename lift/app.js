@@ -1,4 +1,4 @@
-/* Lift: UI. Data lives only in this browser (localStorage). */
+/* Lift Heavy: UI. Data lives only in this browser (localStorage). */
 (function () {
   'use strict';
   const E = window.LiftEngine;
@@ -14,7 +14,7 @@
     settings: { unit: 'lb', round: 5, bar: 45, plates: [45, 35, 25, 10, 5, 2.5], trainDays: [2, 4, 6], minutes: 60, restartDate: E.todayISO(), lastBackup: null },
     profile: { limiters: [] },
     sessions: [], plan: null, live: null, deleted: [], updatedAt: 0,
-    sync: { pass: null, token: null, repo: 'meyerocode/lift-data', branch: 'main', path: 'history.enc.json', lastPush: null, lastPull: null, lastHash: null },
+    sync: { pass: null, token: null, repo: 'meyerocode/lift-heavy', branch: 'main', path: 'history.enc.json', lastPush: null, lastPull: null, lastHash: null },
     today: { minutes: null, energy: 2, sore: [], seed: 1, date: null },
   });
   let S = load();
@@ -26,7 +26,7 @@
       if (raw && raw.v === 1) {
         const d = defaults();
         // Data used to sync into the site repo; it now lives in its own repo so the token can't touch the site
-        if (raw.sync && raw.sync.repo === 'meyerocode/noahco.de') Object.assign(raw.sync, { repo: d.sync.repo, path: d.sync.path, lastHash: null });
+        if (raw.sync && ['meyerocode/noahco.de', 'meyerocode/lift-data'].includes(raw.sync.repo)) Object.assign(raw.sync, { repo: d.sync.repo, path: d.sync.path, lastHash: null });
         return Object.assign(d, raw, { settings: Object.assign(d.settings, raw.settings), today: Object.assign(d.today, raw.today), sync: Object.assign(d.sync, raw.sync) });
       }
     } catch (e) { /* fall through */ }
@@ -392,7 +392,7 @@
       const plain = JSON.stringify(payload());
       if (opts.quiet && rem && hash(plain) === y.lastHash) return;
       const env = await V.seal(payload(), y.pass);
-      const body = { message: `lift: encrypted sync ${E.todayISO()}`, content: V.toB64Text(JSON.stringify(env, null, 1)), branch: y.branch };
+      const body = { message: `lift-heavy: encrypted sync ${E.todayISO()}`, content: V.toB64Text(JSON.stringify(env, null, 1)), branch: y.branch };
       if (rem && rem.sha) body.sha = rem.sha;
       const r = await fetch(ghUrl(), { method: 'PUT', headers: ghHeaders(), body: JSON.stringify(body) });
       if (!r.ok) throw new Error(`GitHub ${r.status}${r.status === 401 || r.status === 403 ? ': check the token' : r.status === 409 ? ': conflict, try again' : ''}`);
@@ -526,7 +526,7 @@
       case 'tm-bump': S.plan.tm[d.l] = +d.v; toast(`${E.LIFTS[d.l].name} TM → ${d.v}`); break;
       case 'plan-end': if (!confirm('End the current plan? History is kept.')) return; S.plan.active = false; break;
       case 's-day': { const v = +d.v, td = S.settings.trainDays; S.settings.trainDays = td.includes(v) ? td.filter((x) => x !== v) : td.concat(v).sort(); break; }
-      case 'export': { download(`lift-backup-${E.todayISO()}.json`, JSON.stringify(payload(), null, 1)); S.settings.lastBackup = E.todayISO(); break; }
+      case 'export': { download(`lift-heavy-backup-${E.todayISO()}.json`, JSON.stringify(payload(), null, 1)); S.settings.lastBackup = E.todayISO(); break; }
       case 'import-paste': importData($('#paste').value); return;
       case 'unlock': {
         const pass = $('#unlock-pass').value, token = $('#unlock-token').value.trim();

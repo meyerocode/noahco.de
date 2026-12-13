@@ -1,5 +1,5 @@
 // Network-first app shell cache, so the app opens in a basement gym with no signal.
-const CACHE = 'lift-v2';
+const CACHE = 'lift-heavy-v3';
 const SHELL = ['./', 'index.html', 'style.css', 'engine.js', 'vault.js', 'app.js', 'manifest.webmanifest', 'icon.svg'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))); self.clients.claim(); });
