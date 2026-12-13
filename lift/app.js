@@ -20,7 +20,7 @@
   let S = load();
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* persist any upgrade made while loading */ }
   let tab = S.live ? 'session' : 'today';
-  const VERSION = '2026-12-13.12'; // keep in step with sw.js and index.html
+  const VERSION = '2026-12-13.13'; // keep in step with sw.js and index.html
   let reloadPending = false;
   let liftEdit = false; // delete buttons in a lift's history are hidden until Edit is tapped
 
@@ -669,7 +669,7 @@
       const fix = (st) => {
         if (st.w == null || st.planned != null) return;
         const pl = E.plates(+st.w, S.settings.bar, S.settings.plates);
-        const k = pl ? pl.perSide.filter((x) => x === c.from).length : 0;
+        const k = Math.min(pl ? pl.perSide.filter((x) => x === c.from).length : 0, c.perSide || Infinity); // perSide: plates swapped per side
         if (!k) return;
         st.planned = +st.w; st.w = +st.w - 2 * k * (c.from - c.to); n++;
       };
