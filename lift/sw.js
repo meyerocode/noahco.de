@@ -1,10 +1,21 @@
-// Network-first app shell cache, so the app opens in a basement gym with no signal.
-const CACHE = 'lift-heavy-v3';
+// Lift Heavy service worker: network-first so updates land right away, cache as an offline
+// fallback for gyms with no signal. Bump VERSION on each release (it also shows in Settings).
+const VERSION = '2026-12-13.7';
+const CACHE = 'lift-heavy-' + VERSION;
 const SHELL = ['./', 'index.html', 'style.css', 'engine.js', 'vault.js', 'app.js', 'manifest.webmanifest', 'icon.svg'];
-self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
-self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))); self.clients.claim(); });
+self.addEventListener('install', (e) => {
+  // cache: 'reload' skips the browser's HTTP cache, so a new version never installs stale files
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))));
+  self.skipWaiting();
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+});
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
-  e.respondWith(fetch(e.request).then((r) => { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return r; })
-    .catch(() => caches.match(e.request).then((r) => r || caches.match('index.html'))));
+  // no-cache = always check the server (cheap: unchanged files come back as 304), never trust a 10-minute-old copy
+  e.respondWith(fetch(e.request, { cache: 'no-cache' }).then((r) => {
+    if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
+    return r;
+  }).catch(() => caches.match(e.request, { ignoreSearch: true }).then((r) => r || caches.match('index.html'))));
 });
