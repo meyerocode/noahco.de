@@ -11,6 +11,53 @@
   };
   const MAIN = ['squat', 'bench', 'deadlift', 'press'];
 
+  // Exercise catalog for pickers. [id, name, region]. Ids are stable keys stored in history.
+  const CATALOG = [
+    { group: 'Main lifts', items: [['squat'], ['bench'], ['deadlift'], ['press']] },
+    { group: 'Olympic lifts', items: [
+      ['snatch', 'Snatch', 'full'], ['power_snatch', 'Power Snatch', 'full'], ['hang_snatch', 'Hang Snatch', 'full'],
+      ['hang_power_snatch', 'Hang Power Snatch', 'full'], ['muscle_snatch', 'Muscle Snatch', 'full'],
+      ['clean_jerk'], ['clean', 'Squat Clean', 'full'], ['power_clean', 'Power Clean', 'full'],
+      ['hang_clean', 'Hang Clean', 'full'], ['hang_power_clean', 'Hang Power Clean', 'full'],
+      ['split_jerk', 'Split Jerk', 'upper'], ['push_jerk', 'Push Jerk', 'upper'], ['power_jerk', 'Power Jerk', 'upper'],
+      ['push_press', 'Push Press', 'upper'], ['overhead_squat', 'Overhead Squat', 'full'], ['snatch_balance', 'Snatch Balance', 'full'],
+      ['clean_pull', 'Clean Pull', 'lower'], ['snatch_pull', 'Snatch Pull', 'lower'], ['clean_deadlift', 'Clean Deadlift', 'lower'],
+    ] },
+    { group: 'Squat variations', items: [
+      ['front_squat', 'Front Squat', 'lower'], ['pause_squat', 'Pause Squat', 'lower'], ['box_squat', 'Box Squat', 'lower'],
+      ['safety_bar_squat', 'Safety Bar Squat', 'lower'], ['goblet_squat', 'Goblet Squat', 'lower'],
+    ] },
+    { group: 'Deadlift variations', items: [
+      ['sumo_deadlift', 'Sumo Deadlift', 'lower'], ['rdl', 'Romanian Deadlift', 'lower'], ['deficit_deadlift', 'Deficit Deadlift', 'lower'],
+      ['trap_bar_deadlift', 'Trap Bar Deadlift', 'lower'], ['rack_pull', 'Rack Pull', 'lower'], ['good_morning', 'Good Morning', 'lower'],
+    ] },
+    { group: 'Press variations', items: [
+      ['incline_bench', 'Incline Bench', 'upper'], ['close_grip_bench', 'Close-Grip Bench', 'upper'], ['pause_bench', 'Pause Bench', 'upper'],
+      ['floor_press', 'Floor Press', 'upper'], ['db_bench', 'DB Bench', 'upper'], ['db_incline', 'DB Incline', 'upper'],
+      ['db_press', 'DB Shoulder Press', 'upper'], ['landmine_press', 'Landmine Press', 'upper'], ['dips', 'Dips', 'upper'], ['push_ups', 'Push-ups', 'upper'],
+    ] },
+    { group: 'Pull', items: [
+      ['barbell_row', 'Barbell Row', 'upper'], ['pendlay_row', 'Pendlay Row', 'upper'], ['db_row', 'DB Row', 'upper'],
+      ['chin_ups', 'Chin-ups', 'upper'], ['pull_ups', 'Pull-ups', 'upper'], ['lat_pulldown', 'Lat Pulldown', 'upper'],
+      ['inverted_row', 'Inverted Row', 'upper'], ['face_pull', 'Face Pull', 'upper'],
+    ] },
+    { group: 'Legs', items: [
+      ['bulgarian_split_squat', 'Bulgarian Split Squat', 'lower'], ['walking_lunge', 'Walking Lunge', 'lower'], ['step_up', 'Step-up', 'lower'],
+      ['single_leg_rdl', 'Single-leg RDL', 'lower'], ['hip_thrust', 'Hip Thrust', 'lower'], ['back_extension', 'Back Extension', 'lower'],
+      ['kb_swing', 'KB Swing', 'lower'], ['leg_press', 'Leg Press', 'lower'],
+    ] },
+    { group: 'Core & carries', items: [
+      ['hanging_knee_raise', 'Hanging Knee Raise', 'core'], ['ab_wheel', 'Ab Wheel', 'core'], ['plank', 'Plank', 'core'],
+      ['pallof_press', 'Pallof Press', 'core'], ['farmer_carry', 'Farmer Carry', 'core'], ['suitcase_carry', 'Suitcase Carry', 'core'],
+    ] },
+  ];
+  for (const g of CATALOG) for (const [id, name, region] of g.items) if (!LIFTS[id]) LIFTS[id] = { name, short: name, inc: 5, region: region || 'full', main: false };
+  // Map a display name (e.g. from the generator or older free-text logs) to its catalog id
+  function idFor(name) {
+    const n = String(name || '').trim().toLowerCase();
+    return Object.keys(LIFTS).find((k) => k === n || LIFTS[k].name.toLowerCase() === n) || String(name || '').trim();
+  }
+
   // Wendler 5/3/1 weeks
   const WEEKS = {
     1: { label: '5s',     pct: [0.65, 0.75, 0.85], reps: [5, 5, 5], amrap: true },
@@ -58,10 +105,10 @@
     if (!total) return '';
     const bar = (settings && settings.bar) || 45;
     if (total < bar) return '';
-    if (total === bar) return 'empty bar';
+    if (total === bar) return 'bar';
     const p = plates(total, bar, settings && settings.plates);
     if (!p) return '';
-    return p.perSide.join(' + ') + ' / side' + (p.leftover ? ` (+${p.leftover * 2} short)` : '');
+    return p.perSide.join('+') + (p.leftover ? ` (${p.leftover * 2} short)` : '');
   }
 
   const toDate = (s) => new Date(s + 'T12:00:00');
@@ -247,7 +294,7 @@
     ],
     push: [['Dips', 3, '8-12'], ['Push-ups', 3, 15], ['DB Bench', 3, 10], ['Landmine Press', 3, '8/side'], ['DB Incline', 3, 10]],
     single_leg: [['Bulgarian Split Squat', 3, '8/side'], ['Walking Lunge', 3, '10/side'], ['Step-up', 3, '8/side'], ['Single-leg RDL', 3, '8/side']],
-    hinge: [['RDL', 3, 8], ['Back Extension', 3, 12], ['KB Swing', 3, 15], ['Good Morning', 3, 8]],
+    hinge: [['Romanian Deadlift', 3, 8], ['Back Extension', 3, 12], ['KB Swing', 3, 15], ['Good Morning', 3, 8]],
     core: [['Hanging Knee Raise', 3, 10], ['Ab Wheel', 3, 8], ['Plank', 3, '45s'], ['Pallof Press', 3, '10/side'], ['Suitcase Carry', 3, '40m/side']],
   };
 
@@ -283,7 +330,7 @@
 
   function accessoryEntry(spec, note) {
     const [name, sets, reps] = spec;
-    return { lift: name, accessory: true, note: note || '',
+    return { lift: idFor(name), accessory: true, note: note || '',
       sets: Array.from({ length: sets }, () => ({ w: null, r: typeof reps === 'number' ? reps : null, target: String(reps), type: 'accessory' })) };
   }
 
@@ -470,7 +517,7 @@
   }
 
   const api = {
-    LIFTS, MAIN, WEEKS, LAYOUTS, SORE_MAP, ACCESSORIES, METCONS,
+    LIFTS, MAIN, CATALOG, idFor, WEEKS, LAYOUTS, SORE_MAP, ACCESSORIES, METCONS,
     roundTo, e1rm, repsToBeat, plates, plateText, daysBetween, todayISO, liftName, isMain,
     allSets, lastTrained, bestE1rm, heaviest, e1rmSeries, suggestTMs,
     wendlerSets, warmupSets, supplementalSets, newPlan, completePlanDay, endCycle, tmCheck,

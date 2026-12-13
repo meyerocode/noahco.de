@@ -79,9 +79,9 @@
     <section class="card">
       <h2>First time here</h2>
       <p class="muted">Import your history file (JSON), then set up sync in Settings ⚙︎.</p>
-      <div class="row wrap"><label class="btn primary">Import file<input type="file" accept=".json,application/json" data-action="import-file" hidden></label>
+      <div class="btn-grid"><label class="btn primary">Import file<input type="file" accept=".json,application/json" data-action="import-file" hidden></label>
       <button class="btn" data-action="goto" data-tab="settings">Paste JSON</button>
-      <button class="btn ghost" data-action="fresh">Start fresh</button></div></section>`;
+      <button class="btn ghost span2" data-action="fresh">Start fresh</button></div></section>`;
   }
 
   function viewToday() {
@@ -137,7 +137,7 @@
         <section class="card ent-card">
           <div class="between"><h3>${esc(E.liftName(e.lift))}</h3>${e.scheme ? `<span class="pill">${esc(e.scheme)}</span>` : ''}</div>
           ${e.tip ? `<p class="tip">${esc(e.tip)}</p>` : ''}${e.block && e.note ? `<p class="tip">${esc(e.note)}</p>` : ''}
-          <div class="sets-tbl">${e.sets.map((s, si) => setRow(s, ei, si)).join('')}</div>
+          <div class="sets-tbl">${e.block || e.accessory ? '' : '<div class="set head"><span></span><span>lb</span><span></span><span>reps</span><span></span><span>plates/side</span></div>'}${e.sets.map((s, si) => setRow(s, ei, si)).join('')}</div>
           <div class="between">
             <button class="btn small ghost" data-action="add-set" data-e="${ei}">+ set</button>
             <div class="chips rpe"><span class="muted small">RPE</span>${[6, 7, 8, 9, 10].map((r) => chip(r, e.rpe === r, `data-action="rpe" data-e="${ei}" data-v="${r}"`)).join('')}</div>
@@ -145,8 +145,9 @@
           <input class="note" placeholder="Note (felt, pain, cues…)" value="${esc(e.note && !e.block ? e.note : (e.userNote || ''))}" data-field="note" data-e="${ei}">
         </section>`).join('')}
       <section class="card">
-        <div class="row"><input id="add-ex" list="ex-list" placeholder="Add exercise…"><button class="btn" data-action="add-ex">Add</button></div>
-        ${exList()}
+        <h3>Add exercise</h3>
+        <div class="row">${exerciseSelect('add-ex')}<button class="btn" data-action="add-ex">Add</button></div>
+        <input id="add-ex-other" class="ex-other" placeholder="Exercise name" hidden>
       </section>
       <div class="row sticky-actions"><button class="btn ghost" data-action="discard">Discard</button><button class="btn primary grow" data-action="finish">Finish &amp; save</button></div>`;
   }
@@ -166,13 +167,27 @@
     </div>`;
   }
 
-  function exList() {
-    const names = new Set(Object.values(E.LIFTS).map((l) => l.name));
-    Object.values(E.ACCESSORIES).forEach((arr) => arr.forEach((a) => names.add(a[0])));
-    S.sessions.forEach((s) => s.entries.forEach((e) => names.add(E.liftName(e.lift))));
-    return `<datalist id="ex-list">${[...names].sort().map((n) => `<option value="${esc(n)}">`).join('')}</datalist>`;
+  // Grouped exercise picker: Recent, the catalog, your custom names, then "Other" for free text
+  function exerciseSelect(elId, selected) {
+    const recent = [];
+    for (const x of S.sessions.slice().sort((a, b) => (a.date < b.date ? 1 : -1)))
+      for (const e of x.entries) if (E.LIFTS[e.lift] && !recent.includes(e.lift) && recent.length < 6) recent.push(e.lift);
+    const custom = [...new Set(S.sessions.flatMap((x) => x.entries.map((e) => e.lift)).filter((l) => !E.LIFTS[l]))].sort();
+    let picked = false;
+    const opt = (id) => { const sel = !picked && id === selected; if (sel) picked = true; return `<option value="${esc(id)}"${sel ? ' selected' : ''}>${esc(E.liftName(id))}</option>`; };
+    return `<select id="${elId}" data-action="ex-pick" class="grow">
+      <option value="">Choose exercise…</option>
+      ${recent.length ? `<optgroup label="Recent">${recent.map(opt).join('')}</optgroup>` : ''}
+      ${E.CATALOG.map((g) => `<optgroup label="${esc(g.group)}">${g.items.map(([id]) => opt(id)).join('')}</optgroup>`).join('')}
+      ${custom.length ? `<optgroup label="Your exercises">${custom.map(opt).join('')}</optgroup>` : ''}
+      <option value="__other">Other (type it)…</option></select>`;
   }
-  const liftIdFromName = (name) => (Object.keys(E.LIFTS).find((k) => E.LIFTS[k].name.toLowerCase() === name.trim().toLowerCase() || k === name.trim().toLowerCase()) || name.trim());
+  function pickedExercise(elId) {
+    const v = $('#' + elId).value;
+    if (v !== '__other') return v;
+    const t = $('#' + elId + '-other').value.trim();
+    return t ? E.idFor(t) : '';
+  }
 
   function viewLog() {
     const f = S.logFilter || '';
@@ -182,24 +197,23 @@
       <section class="card">
         <h2>Quick log</h2>
         <div class="grid2">
-          <label>Date<input type="date" id="q-date" value="${E.todayISO()}"></label>
-          <label>Exercise<input id="q-lift" list="ex-list" placeholder="Back Squat"></label>
-          <label>Weight<input id="q-w" inputmode="decimal" placeholder="lb"></label>
+          <label class="span2">Exercise${exerciseSelect('q-lift', S.lastLogLift)}<input id="q-lift-other" class="ex-other" placeholder="Exercise name" hidden></label>
+          <label>Weight (lb)<input id="q-w" inputmode="decimal" placeholder="e.g. 135"></label>
           <label>Sets × reps<div class="row"><input id="q-sets" inputmode="numeric" value="1" class="short"><span class="x">×</span><input id="q-reps" inputmode="numeric" placeholder="5" class="short"></div></label>
-          <label>RPE<select id="q-rpe"><option value="">-</option>${[5, 6, 7, 7.5, 8, 8.5, 9, 9.5, 10].map((r) => `<option>${r}</option>`).join('')}</select></label>
-          <label>Note<input id="q-note" placeholder="optional"></label>
+          <label>Date<input type="date" id="q-date" value="${E.todayISO()}"></label>
+          <label>RPE<select id="q-rpe"><option value="">–</option>${[5, 6, 7, 7.5, 8, 8.5, 9, 9.5, 10].map((r) => `<option>${r}</option>`).join('')}</select></label>
+          <label class="span2">Note<input id="q-note" placeholder="optional"></label>
         </div>
-        ${exList()}
         <button class="btn primary wide" data-action="quick-add">Add to log</button>
       </section>
       <div class="between"><h2>History</h2>
-        <select data-action="log-filter"><option value="">All lifts</option>${E.MAIN.map((l) => `<option value="${l}" ${f === l ? 'selected' : ''}>${E.LIFTS[l].name}</option>`).join('')}</select></div>
+        <select data-action="log-filter" class="filter"><option value="">All exercises</option>${[...E.MAIN, ...[...new Set(S.sessions.flatMap((x) => x.entries.map((e) => e.lift)))].filter((l) => !E.MAIN.includes(l)).sort((a, b) => E.liftName(a).localeCompare(E.liftName(b)))].map((l) => `<option value="${esc(l)}" ${f === l ? 'selected' : ''}>${esc(E.liftName(l))}</option>`).join('')}</select></div>
       ${sessions.map((s) => `
         <section class="card hist">
           <div class="between"><b>${fmtDate(s.date)}</b><span class="muted small">${esc(s.source || '')}</span></div>
           ${s.note ? `<div class="muted small">${esc(s.note)}</div>` : ''}
           ${s.entries.map((e, ei) => `<div class="ent"><b>${esc(E.liftName(e.lift))}</b>${e.scheme ? ` <span class="pill sm">${esc(e.scheme)}</span>` : ''}
-            <span class="sets">${compactSets(e.sets.filter((x) => x.type !== 'warmup'))}</span>${e.rpe ? ` <span class="muted">@${e.rpe}</span>` : ''}
+            <span class="sets">${compactSets(e.sets.filter((x) => x.type !== 'warmup'))}</span>${e.rpe ? ` <span class="muted small">RPE ${e.rpe}</span>` : ''}
             ${e.note ? `<div class="muted small">${esc(e.note)}</div>` : ''}
             <button class="del" data-action="del-entry" data-id="${esc(s.id)}" data-e="${ei}" title="Delete">×</button></div>`).join('')}
         </section>`).join('') || '<p class="muted">Nothing logged yet.</p>'}`;
@@ -236,11 +250,11 @@
       </section>
       <section class="card">
         <h3>Adjust</h3>
-        <div class="grid2">${E.MAIN.map((l) => `<label>${E.LIFTS[l].short} TM <span class="muted small">(sugg. ${sugg[l]})</span><input inputmode="decimal" value="${P.tm[l]}" data-action="tm-set" data-l="${l}"></label>`).join('')}</div>
+        <div class="grid2">${E.MAIN.map((l) => `<label>${E.LIFTS[l].short} training max <span class="hint">suggested ${sugg[l]}</span><input inputmode="decimal" value="${P.tm[l]}" data-action="tm-set" data-l="${l}"></label>`).join('')}</div>
         <div class="grid2">
           <label>Week<select data-action="plan-week">${[1, 2, 3, 4].map((w) => `<option value="${w}" ${w === P.week ? 'selected' : ''}>${w}: ${E.WEEKS[w].label}</option>`).join('')}</select></label>
           <label>Supplemental<select data-action="plan-supp">${['fsl', 'bbb', 'none'].map((k) => `<option ${k === P.supplemental ? 'selected' : ''} value="${k}">${k.toUpperCase()}</option>`).join('')}</select></label>
-          <label>Layout<select data-action="plan-layout">${Object.entries(E.LAYOUTS).map(([k, v]) => `<option value="${k}" ${k === P.layout ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></label>
+          <label class="span2">Layout<select data-action="plan-layout">${Object.entries(E.LAYOUTS).map(([k, v]) => `<option value="${k}" ${k === P.layout ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></label>
           <label>Deload week<select data-action="plan-deload"><option value="1" ${P.deload ? 'selected' : ''}>On</option><option value="0" ${!P.deload ? 'selected' : ''}>Off</option></select></label>
         </div>
         ${P.history.length ? `<h3>Past cycles</h3>${P.history.map((h) => `<div class="muted small">Cycle ${h.cycle}: ${Object.entries(h.changes).map(([l, c]) => `${E.LIFTS[l].short} ${c.from}→${c.to}${c.missed ? '!' : ''}`).join(' · ')}</div>`).join('')}` : ''}
@@ -300,14 +314,14 @@
         </div></section>
       <section class="card"><h2>Limiters &amp; notes</h2>
         <p class="muted small">One per line. The generator reads these (e.g. "squat" adds hip/ankle prep).</p>
-        <textarea rows="4" data-action="limiters">${esc((S.profile.limiters || []).join('\n'))}</textarea></section>
+        <textarea rows="${Math.max(3, (S.profile.limiters || []).reduce((n, l) => n + Math.ceil(l.length / 34), 1))}" data-action="limiters">${esc((S.profile.limiters || []).join('\n'))}</textarea></section>
       ${syncCard()}
       <section class="card"><h2>Data</h2>
-        <p class="muted small">Everything is stored in this browser only. On iPhone, add this page to your Home Screen, or Safari may clear the data after a week without visits. Last backup: <b>${st.lastBackup ? fmtDate(st.lastBackup) : 'never'}</b>.</p>
-        <div class="row wrap">
+        <p class="muted small">Your log lives on this device${S.sync.pass && S.sync.token ? ' and syncs, encrypted, to your data repo' : ''}. On iPhone, keep the app on your Home Screen, or Safari may clear its data after a week without visits. Last backup: <b>${st.lastBackup ? fmtDate(st.lastBackup) : 'never'}</b>.</p>
+        <div class="btn-grid">
           <button class="btn" data-action="export">Export backup</button>
           <label class="btn">Import file<input type="file" accept=".json,application/json" data-action="import-file" hidden></label>
-          <button class="btn" data-action="copy-context">Copy context for Claude</button>
+          <button class="btn span2" data-action="copy-context">Copy context for Claude</button>
         </div>
         <textarea id="paste" rows="3" placeholder="…or paste history JSON here"></textarea>
         <button class="btn wide" data-action="import-paste">Import pasted JSON</button>
@@ -324,8 +338,8 @@
       <label>GitHub token <span class="small">(<a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained</a>: only <b>${esc(y.repo)}</b>, Contents read &amp; write)</span>
         <input type="text" class="secret" id="sy-token" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="${y.token ? '•••••••• (set)' : 'github_pat_…'}"></label>
       <button class="btn primary wide" data-action="sync-save">Save</button>
-      <div class="row wrap" style="margin-top:8px"><button class="btn small" data-action="sync-now" ${y.pass && y.token ? '' : 'disabled'}>Sync now</button>
-        <button class="btn small ghost" data-action="sync-forget">Forget token &amp; passphrase here</button></div>
+      <div class="btn-grid"><button class="btn" data-action="sync-now" ${y.pass && y.token ? '' : 'disabled'}>Sync now</button>
+        <button class="btn ghost" data-action="sync-forget">Forget here</button></div>
       <p class="muted small">Saved to repo: ${when(y.lastPush)} · Pulled: ${when(y.lastPull)}${y.pass && !y.token ? ' · read-only (no token): pulls from the site, can’t save' : ''}</p></section>`;
   }
 
@@ -551,15 +565,16 @@
       case 'toggle': { const s = L.entries[+d.e].sets[+d.s]; s.done = !s.done; break; }
       case 'add-set': { const e = L.entries[+d.e]; const last = e.sets[e.sets.length - 1] || { w: null, r: 5 }; e.sets.push({ w: last.w, r: last.type === 'amrap' ? last.planR : last.r, type: e.accessory ? 'accessory' : 'working', target: last.target }); break; }
       case 'rpe': { const e = L.entries[+d.e]; e.rpe = e.rpe === +d.v ? null : +d.v; break; }
-      case 'add-ex': { const v = $('#add-ex').value.trim(); if (!v) return; L.entries.push({ lift: liftIdFromName(v), sets: [{ w: null, r: null, type: 'working' }] }); break; }
+      case 'add-ex': { const v = pickedExercise('add-ex'); if (!v) { toast('Pick an exercise first.'); return; } L.entries.push({ lift: v, sets: [{ w: null, r: null, type: 'working' }] }); break; }
       case 'discard': if (!confirm('Discard this session?')) return; S.live = null; tab = 'today'; break;
       case 'finish': finishLive(); return;
       case 'quick-add': {
-        const date = $('#q-date').value, name = $('#q-lift').value.trim(), w = $('#q-w').value, n = +$('#q-sets').value || 1, r = $('#q-reps').value;
-        if (!name || !r) { toast('Exercise and reps, at least.'); return; }
+        const date = $('#q-date').value, lift = pickedExercise('q-lift'), name = E.liftName(lift), w = $('#q-w').value, n = +$('#q-sets').value || 1, r = $('#q-reps').value;
+        if (!lift || !r) { toast('Pick an exercise and enter reps.'); return; }
+        S.lastLogLift = lift;
         let s = S.sessions.find((x) => x.date === date && x.source === 'app');
         if (!s) { s = { id: 's-' + uid(), date, source: 'app', entries: [] }; S.sessions.push(s); }
-        const entry = { lift: liftIdFromName(name), sets: Array.from({ length: n }, () => ({ w: w ? +w : null, r: +r, type: 'working' })) };
+        const entry = { lift, sets: Array.from({ length: n }, () => ({ w: w ? +w : null, r: +r, type: 'working' })) };
         if ($('#q-rpe').value) entry.rpe = +$('#q-rpe').value;
         if ($('#q-note').value.trim()) entry.note = $('#q-note').value.trim();
         s.entries.push(entry); save(); render(); queuePush(); toast(`Logged ${esc(name)} ${n}×${r}${w ? ' @ ' + w : ''}.`); return;
@@ -623,6 +638,7 @@
     const el = ev.target, d = el.dataset;
     if (d.action === 'import-file' && el.files[0]) { el.files[0].text().then(importData); return; }
     if (d.action === 'log-filter') { S.logFilter = el.value; render(); return; }
+    if (d.action === 'ex-pick') { const o = $('#' + el.id + '-other'); if (o) { o.hidden = el.value !== '__other'; if (!o.hidden) o.focus(); } return; }
     if (d.action === 'tm-set') S.plan.tm[d.l] = +el.value;
     else if (d.action === 'plan-week') { S.plan.week = +el.value; S.plan.done = []; }
     else if (d.action === 'plan-supp') S.plan.supplemental = el.value;
