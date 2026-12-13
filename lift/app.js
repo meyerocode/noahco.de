@@ -19,6 +19,8 @@
   });
   let S = load();
   let tab = S.live ? 'session' : 'today';
+  const VERSION = '2026-12-13.7'; // keep in step with sw.js and index.html
+  let reloadPending = false;
   let liftEdit = false; // delete buttons in a lift's history are hidden until Edit is tapped
 
   function load() {
@@ -387,7 +389,8 @@
         </div>
         <textarea id="paste" rows="3" placeholder="…or paste history JSON here"></textarea>
         <button class="btn wide" data-action="import-paste">Import pasted JSON</button>
-        <button class="btn ghost danger wide" data-action="wipe">Erase all data on this device</button></section>`;
+        <button class="btn ghost danger wide" data-action="wipe">Erase all data on this device</button></section>
+      <p class="muted small center">Lift Heavy · version ${VERSION}</p>`;
   }
 
   function syncCard() {
@@ -557,6 +560,7 @@
       }
     }
     S.live = null; tab = 'today'; save(); render(); toast(msgs.join('<br>'), 7000); queuePush();
+    if (reloadPending) setTimeout(() => location.reload(), 4000);
   }
 
   // Merge an import (history file, backup or inbox drop). Sessions are added by id; existing ones win.
@@ -743,5 +747,18 @@
   render();
   if (S.sync.pass) pull(true);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.sync.pass) pull(true); });
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  // Updates: check for a new version whenever the app comes to the foreground; when one takes over,
+  // reload right away, unless a workout is in progress (then reload after it's saved).
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+    }).catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloadPending) return;
+      reloadPending = true;
+      if (S.live) toast('Update downloaded. It’ll load after you finish this workout.', 5000);
+      else location.reload();
+    });
+  }
 })();
