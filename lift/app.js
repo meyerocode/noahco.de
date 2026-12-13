@@ -19,6 +19,7 @@
   });
   let S = load();
   let tab = S.live ? 'session' : 'today';
+  let liftEdit = false; // delete buttons in a lift's history are hidden until Edit is tapped
 
   function load() {
     try {
@@ -212,10 +213,9 @@
         <section class="card hist">
           <div class="between"><b>${fmtDate(s.date)}</b><span class="muted small">${esc(s.source || '')}</span></div>
           ${s.note ? `<div class="muted small">${esc(s.note)}</div>` : ''}
-          ${s.entries.map((e, ei) => `<div class="ent"><b>${esc(E.liftName(e.lift))}</b>${e.scheme ? ` <span class="pill sm">${esc(e.scheme)}</span>` : ''}
+          ${s.entries.map((e) => `<div class="ent"><button class="lift-link" data-action="lift-open" data-l="${esc(e.lift)}">${esc(E.liftName(e.lift))}</button>${e.scheme ? ` <span class="pill sm">${esc(e.scheme)}</span>` : ''}
             <span class="sets">${compactSets(e.sets.filter((x) => x.type !== 'warmup'))}</span>${e.rpe ? ` <span class="muted small">RPE ${e.rpe}</span>` : ''}
-            ${e.note ? `<div class="muted small">${esc(e.note)}</div>` : ''}
-            <button class="del" data-action="del-entry" data-id="${esc(s.id)}" data-e="${ei}" title="Delete">×</button></div>`).join('')}
+            ${e.note ? `<div class="muted small">${esc(e.note)}</div>` : ''}</div>`).join('')}
         </section>`).join('') || '<p class="muted">Nothing logged yet.</p>'}`;
   }
 
@@ -262,33 +262,95 @@
       </section>`;
   }
 
-  function sparkline(series, restart) {
+  function sparkline(series, restart, opts) {
+    opts = opts || {};
     if (series.length < 2) return '<div class="muted small">Not enough data for a chart yet.</div>';
-    const W = 320, H = 90, pad = 6;
-    const vs = series.map((p) => p.v), lo = Math.min(...vs) * 0.95, hi = Math.max(...vs) * 1.02;
-    const x = (i) => pad + (i * (W - pad * 2)) / (series.length - 1);
-    const y = (v) => H - pad - ((v - lo) / (hi - lo || 1)) * (H - pad * 2);
+    const W = 320, H = opts.h || 90, padL = opts.labels ? 30 : 6, padR = 6, padT = 8, padB = opts.labels ? 18 : 6;
+    const vs = series.map((p) => p.v), min = Math.min(...vs), max = Math.max(...vs);
+    const lo = min - (max - min || max) * 0.08, hi = max + (max - min || max) * 0.05;
+    const x = (i) => padL + (i * (W - padL - padR)) / (series.length - 1);
+    const y = (v) => H - padB - ((v - lo) / (hi - lo || 1)) * (H - padT - padB);
     const cut = series.findIndex((p) => p.date >= restart);
     const pts = series.map((p, i) => `${x(i).toFixed(1)},${y(p.v).toFixed(1)}`);
     const pre = cut === -1 ? pts : pts.slice(0, cut);
     const post = cut === -1 ? [] : pts.slice(cut);
-    return `<svg viewBox="0 0 ${W} ${H}" class="spark" role="img" aria-label="Estimated 1RM over sessions">
+    const short = (iso) => { const dt = new Date(iso + 'T12:00:00'); return dt.toLocaleDateString(undefined, { month: 'short', year: '2-digit' }); };
+    const labels = opts.labels ? `
+      <text x="${padL - 4}" y="${y(max) + 3}" class="ax" text-anchor="end">${max}</text>
+      <text x="${padL - 4}" y="${y(min) + 3}" class="ax" text-anchor="end">${min}</text>
+      <line x1="${padL}" x2="${W - padR}" y1="${y(max)}" y2="${y(max)}" class="grid"/>
+      <line x1="${padL}" x2="${W - padR}" y1="${y(min)}" y2="${y(min)}" class="grid"/>
+      <text x="${padL}" y="${H - 4}" class="ax">${short(series[0].date)}</text>
+      ${cut > 0 ? `<text x="${cut === series.length - 1 ? W - padR : x(cut)}" y="${H - 4}" class="ax" text-anchor="${cut === series.length - 1 ? 'end' : 'middle'}">${short(series[cut].date)}</text>` : ''}
+      <text x="${W - padR}" y="${H - 4}" class="ax" text-anchor="end">${cut === series.length - 1 ? '' : short(series[series.length - 1].date)}</text>` : '';
+    return `<svg viewBox="0 0 ${W} ${H}" class="spark" style="height:${H}px" role="img" aria-label="${esc(opts.label || 'Estimated 1RM over sessions')}">
+      ${labels}
       ${pre.length > 1 ? `<polyline points="${pre.join(' ')}" class="pre"/>` : ''}
-      ${cut > 0 ? `<line x1="${x(cut) - 3}" x2="${x(cut) - 3}" y1="0" y2="${H}" class="gap"/>` : ''}
+      ${cut > 0 ? `<line x1="${x(cut) - 4}" x2="${x(cut) - 4}" y1="${padT}" y2="${H - padB}" class="gap"/>` : ''}
       ${post.length > 1 ? `<polyline points="${post.join(' ')}" class="post"/>` : ''}
-      ${series.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="2.5" class="${cut !== -1 && i >= cut ? 'post' : 'pre'}"><title>${p.date}: ${p.v}</title></circle>`).join('')}
+      ${series.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${opts.labels ? 3 : 2.5}" class="${cut !== -1 && i >= cut ? 'post' : 'pre'}"><title>${p.date}: ${p.v}</title></circle>`).join('')}
     </svg>`;
   }
 
-  function viewProgress() {
+  function viewLiftDetail(l) {
     const r = S.settings.restartDate;
+    const rows = E.liftHistory(S.sessions, l, r);
+    const weighted = rows.some((x) => x.best);
+    const metric = S.progressMetric === 'top' ? 'top' : 'e1rm';
+    const series = rows.filter((x) => !x.deload && (metric === 'e1rm' ? x.best : x.top)).map((x) => ({ date: x.date, v: metric === 'e1rm' ? x.best.e1rm : x.top.w }));
+    const pre = E.bestE1rm(S.sessions, l, { before: r, maxReps: 5 }), now = E.bestE1rm(S.sessions, l, { since: r }), top = E.heaviest(S.sessions, l, {});
+    const row = (x) => {
+      const sets = x.sets.filter((q) => q.type !== 'warmup');
+      const dl = x.delta;
+      return `<div class="hrow${x.deload ? ' dim' : ''}">
+        <div class="hrow-main">
+          <div class="hrow-date"><b>${fmtDate(x.date)}</b>${x.scheme ? ` <span class="pill sm">${esc(x.scheme)}</span>` : ''}${x.pr ? ' <span class="badge">PR</span>' : x.eraPr ? ' <span class="badge alt">best since return</span>' : ''}</div>
+          <div class="sets small">${compactSets(sets) || '–'}${x.rpe ? ` · RPE ${x.rpe}` : ''}${x.era === 'now' && x.volume ? ` · ${x.volume.toLocaleString()} lb vol` : ''}</div>
+          ${x.note ? `<div class="muted small">${esc(x.note)}</div>` : ''}
+        </div>
+        <div class="hrow-num">${x.best ? `<span class="num">${x.best.e1rm}</span>${dl != null && dl !== 0 ? `<span class="delta ${dl > 0 ? 'up' : 'down'}">${dl > 0 ? '▲' : '▼'} ${Math.abs(dl)}</span>` : ''}` : ''}</div>
+        ${liftEdit ? `<button class="btn small danger hrow-del" data-action="del-lift-day" data-l="${esc(l)}" data-date="${x.date}">Delete</button>` : ''}
+      </div>`;
+    };
+    const group = (era, title) => {
+      const list = rows.filter((x) => x.era === era).reverse();
+      return list.length ? `<div class="era-head"><span>${title}</span><span class="muted small">${list.length} session${list.length === 1 ? '' : 's'}</span></div>${list.map(row).join('')}` : '';
+    };
+    return `
+      <button class="link back" data-action="lift-close">‹ Progress</button>
+      <section class="card">
+        <div class="between"><h2>${esc(E.liftName(l))}</h2>${S.plan && S.plan.tm[l] ? `<span class="pill">TM ${S.plan.tm[l]}</span>` : ''}</div>
+        ${weighted ? `<div class="stats">
+          <div><span class="big">${now ? now.e1rm : '–'}</span><span class="muted small">now${now ? ` · ${now.w}×${now.r}` : ''}</span></div>
+          <div><span class="big dim">${pre ? pre.e1rm : '–'}</span><span class="muted small">pre-layoff best</span></div>
+          <div><span class="big">${top ? top.w : '–'}</span><span class="muted small">heaviest${top ? ` · ×${top.r}` : ''}</span></div>
+        </div>
+        <div class="chips" style="margin-top:6px">${chip('Est. 1RM', metric === 'e1rm', 'data-action="metric" data-v="e1rm"')}${chip('Top weight', metric === 'top', 'data-action="metric" data-v="top"')}</div>
+        ${sparkline(series, r, { h: 170, labels: true, label: `${E.liftName(l)} ${metric === 'e1rm' ? 'estimated 1RM' : 'top weight'} over time` })}
+        <p class="muted small">Each point is one training day's ${metric === 'e1rm' ? 'best set as an estimated 1RM' : 'heaviest completed set'}. Deloads are left off the chart.</p>` : '<p class="muted small">No weighted sets logged, so there’s nothing to chart.</p>'}
+      </section>
+      <section class="card">
+        <div class="between"><h3>History</h3><button class="btn small ${liftEdit ? 'primary' : 'ghost'}" data-action="lift-edit">${liftEdit ? 'Done' : 'Edit'}</button></div>
+        <p class="muted small">Number on the right is the day's estimated 1RM; ▲▼ is the change from the previous session. PR counts sets of 5 reps or fewer.</p>
+        ${group('now', 'Since returning')}${group('before', 'Before the layoff')}
+        ${rows.length ? '' : '<p class="muted">No history for this lift.</p>'}
+      </section>`;
+  }
+
+  function viewProgress() {
+    if (S.progressLift) return viewLiftDetail(S.progressLift);
+    const r = S.settings.restartDate;
+    const others = [...new Set(S.sessions.flatMap((x) => x.entries.map((e) => e.lift)))].filter((l) => !E.MAIN.includes(l))
+      .map((l) => ({ l, n: new Set(S.sessions.filter((x) => x.entries.some((e) => e.lift === l)).map((x) => x.date)).size }))
+      .sort((a, b) => E.liftName(a.l).localeCompare(E.liftName(b.l)));
+    const otherCard = others.length ? `<section class="card"><h3>Other lifts</h3>${others.map((o) => `<button class="row-link" data-action="lift-open" data-l="${esc(o.l)}"><span>${esc(E.liftName(o.l))}</span><span class="muted small">${o.n} day${o.n === 1 ? '' : 's'} ›</span></button>`).join('')}</section>` : '';
     return `<p class="muted">e1RM = estimated one-rep max (Epley; "pre-layoff best" uses sets of ≤5 reps only, since high-rep sets overestimate). Gray = before the layoff, bright = since ${fmtDate(r)}.</p>` + E.MAIN.map((l) => {
       const pre = E.bestE1rm(S.sessions, l, { before: r, maxReps: 5 });
       const top = E.heaviest(S.sessions, l, {});
       const now = E.bestE1rm(S.sessions, l, { since: r });
       const pct = pre && now ? Math.round((now.e1rm / pre.e1rm) * 100) : null;
-      return `<section class="card">
-        <div class="between"><h3>${E.LIFTS[l].name}</h3>${S.plan ? `<span class="pill">TM ${S.plan.tm[l]}</span>` : ''}</div>
+      return `<section class="card tappable" data-action="lift-open" data-l="${l}">
+        <div class="between"><h3>${E.LIFTS[l].name}</h3><span class="more">History ›</span></div>
         <div class="stats">
           <div><span class="big">${now ? now.e1rm : '–'}</span><span class="muted small">now${now ? ` · ${now.w}×${now.r}` : ''}</span></div>
           <div><span class="big dim">${pre ? pre.e1rm : '–'}</span><span class="muted small">pre-layoff best</span></div>
@@ -297,7 +359,7 @@
         ${top ? `<div class="muted small">Heaviest ever: ${top.w}×${top.r} (${fmtDate(top.date)})</div>` : ''}
         ${sparkline(E.e1rmSeries(S.sessions, l), r)}
       </section>`;
-    }).join('');
+    }).join('') + otherCard;
   }
 
   function viewSettings() {
@@ -579,9 +641,21 @@
         if ($('#q-note').value.trim()) entry.note = $('#q-note').value.trim();
         s.entries.push(entry); save(); render(); queuePush(); toast(`Logged ${esc(name)} ${n}×${r}${w ? ' @ ' + w : ''}.`); return;
       }
-      case 'del-entry': {
-        const s = S.sessions.find((x) => x.id === d.id); if (!s || !confirm('Delete this entry?')) return;
-        s.entries.splice(+d.e, 1); if (!s.entries.length) { S.sessions = S.sessions.filter((x) => x !== s); S.deleted.push(s.id); } break;
+      case 'lift-open': S.progressLift = d.l; liftEdit = false; tab = 'progress'; render.last = null; break;
+      case 'lift-close': S.progressLift = null; render.last = null; break;
+      case 'lift-edit': liftEdit = !liftEdit; break;
+      case 'metric': S.progressMetric = d.v; break;
+      case 'del-lift-day': {
+        const sets = [];
+        S.sessions.filter((x) => x.date === d.date).forEach((x) => x.entries.filter((e) => e.lift === d.l).forEach((e) => sets.push(...e.sets.filter((q) => q.type !== 'warmup'))));
+        if (!confirm(`Delete ${E.liftName(d.l)} on ${fmtDate(d.date)}?\n${sets.map((q) => (q.w ? q.w + '×' + (q.r == null ? '?' : q.r) : q.target || '')).join(', ')}\n\nThis can’t be undone.`)) return;
+        for (const x of S.sessions.filter((y) => y.date === d.date)) {
+          x.entries = x.entries.filter((e) => e.lift !== d.l);
+          if (!x.entries.length) S.deleted.push(x.id);
+        }
+        S.sessions = S.sessions.filter((x) => x.entries.length);
+        toast(`Deleted ${esc(E.liftName(d.l))} on ${fmtDate(d.date)}.`);
+        break;
       }
       case 'plan-start': {
         const tms = {}; E.MAIN.forEach((l) => { tms[l] = +$('#tm-' + l).value; });
@@ -629,7 +703,7 @@
       case 'wipe': if (!confirm('Erase ALL lift data on this device? Export a backup first.')) return; localStorage.removeItem(KEY); S = defaults(); tab = 'today'; break;
       default: return;
     }
-    const uiOnly = ['goto', 't-min', 't-energy', 't-sore', 'shuffle', 'toggle', 'add-set', 'rpe', 'add-ex', 'discard', 'sync-forget'].includes(a);
+    const uiOnly = ['goto', 't-min', 't-energy', 't-sore', 'shuffle', 'toggle', 'add-set', 'rpe', 'add-ex', 'discard', 'sync-forget', 'lift-open', 'lift-close', 'lift-edit', 'metric'].includes(a);
     save(!uiOnly); render();
     if (!uiOnly) queuePush();
   });

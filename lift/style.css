@@ -142,3 +142,26 @@ input[type="date"]::-webkit-date-and-time-value { text-align: left; }
 :root { color-scheme: dark; } /* native controls (date picker icon, selects) render for a dark page */
 input[type="date"] { padding-left: 10px; padding-right: 6px; font-size: 15px; }
 input[type="date"]::-webkit-calendar-picker-indicator { margin-left: 2px; opacity: 0.7; }
+
+/* --- lift history drill-down --- */
+.tappable { cursor: pointer; } .tappable:active { border-color: var(--accent); }
+.more { color: var(--accent); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.back { display: inline-block; margin: 4px 2px 2px; text-decoration: none; font-weight: 600; font-size: 15px; }
+.lift-link { background: none; border: 0; padding: 0; font: inherit; font-weight: 700; color: var(--ink); cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.row-link { display: flex; justify-content: space-between; align-items: center; width: 100%; background: none; border: 0; border-top: 1px solid var(--line); color: var(--ink); font: inherit; font-size: 15px; padding: 12px 0; cursor: pointer; text-align: left; }
+.row-link:first-of-type { border-top: 0; }
+.spark .ax { fill: var(--muted); font-size: 9px; }
+.spark .grid { stroke: var(--line); stroke-width: 1; }
+.era-head { display: flex; justify-content: space-between; align-items: baseline; margin: 14px 0 2px; padding-bottom: 6px; border-bottom: 1px solid var(--line); font-weight: 700; font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.hrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.hrow:last-child { border-bottom: 0; }
+.hrow.dim { opacity: 0.5; }
+.hrow-date { font-size: 14px; }
+.hrow-main .sets { margin-top: 2px; line-height: 1.4; }
+.hrow-num { display: flex; flex-direction: column; align-items: flex-end; justify-content: flex-start; }
+.hrow-num .num { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+.delta { font-size: 12px; font-weight: 600; } .delta.up { color: var(--ok); } .delta.down { color: var(--bad); }
+.hrow-main { grid-row: span 2; }
+.hrow-del { grid-column: 2; justify-self: end; align-self: end; padding: 5px 10px; }
+.badge { display: inline-block; font-size: 10px; font-weight: 800; letter-spacing: 0.04em; padding: 2px 6px; border-radius: 6px; background: var(--accent); color: var(--accent-ink); vertical-align: 1px; }
+.badge.alt { background: transparent; color: var(--accent); border: 1px solid var(--accent); font-weight: 700; }
