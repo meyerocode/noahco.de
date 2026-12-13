@@ -377,11 +377,42 @@
   async function pull(quiet) {
     if (!S.sync.pass || !V) return;
     try {
-      const rem = await fetchRemote(); if (!rem) return;
-      const changed = mergeRemote(await V.open(rem.env, S.sync.pass));
+      const rem = await fetchRemote();
+      const changed = rem ? mergeRemote(await V.open(rem.env, S.sync.pass)) : false;
       S.sync.lastPull = Date.now(); save(false);
-      if (changed && tab !== 'session') render();
+      const got = await processInbox();
+      if ((changed || got) && tab !== 'session') render();
     } catch (e) { if (!quiet) toast('Sync: ' + esc(e.message), 6000); }
+  }
+
+  // Inbox: plain JSON files dropped into <repo>/inbox/ (e.g. by Claude) are merged, saved
+  // encrypted, then deleted, so plaintext only sits in the repo until a device syncs.
+  async function processInbox() {
+    if (!S.sync.token || !S.sync.pass) return 0;
+    const base = `https://api.github.com/repos/${S.sync.repo}/contents/inbox`;
+    const ref = `ref=${encodeURIComponent(S.sync.branch)}&t=${Date.now()}`;
+    const r = await fetch(`${base}?${ref}`, { headers: ghHeaders(), cache: 'no-store' });
+    if (r.status === 404) return 0;
+    if (!r.ok) throw new Error(ghError(r.status));
+    const list = await r.json();
+    const files = (Array.isArray(list) ? list : []).filter((f) => f.type === 'file' && /\.json$/i.test(f.name));
+    if (!files.length) return 0;
+    let added = 0; const done = [];
+    for (const f of files) {
+      const fr = await fetch(`${base}/${encodeURIComponent(f.name)}?${ref}`, { headers: Object.assign(ghHeaders(), { Accept: 'application/vnd.github.raw+json' }), cache: 'no-store' });
+      if (!fr.ok) continue;
+      try { added += mergeImport(JSON.parse(await fr.text())).added; done.push(f); }
+      catch (e) { toast(`Inbox: couldn’t read ${esc(f.name)}. Left it in place.`, 6000); }
+    }
+    if (!done.length) return 0;
+    save();
+    if (!(await push({ quiet: true }))) return 0; // only delete once the encrypted copy is safe
+    for (const f of done) {
+      await fetch(`${base}/${encodeURIComponent(f.name)}`, { method: 'DELETE', headers: ghHeaders(),
+        body: JSON.stringify({ message: `lift-heavy: imported inbox/${f.name}`, sha: f.sha, branch: S.sync.branch }) }).catch(() => {});
+    }
+    toast(`Inbox: imported ${added} new session${added === 1 ? '' : 's'} from ${done.map((f) => esc(f.name)).join(', ')}.`, 6000);
+    return done.length;
   }
   let pushTimer = null;
   function queuePush() {
@@ -391,14 +422,14 @@
   async function push(opts) {
     opts = opts || {};
     const y = S.sync;
-    if (!y.pass || !y.token) { toast('Set a passphrase and token first.'); return; }
-    if (!S.sessions.length) { if (!opts.quiet) toast('Nothing to sync yet. Import your history file first (Settings → Data → Import file).', 7000); return; }
+    if (!y.pass || !y.token) { toast('Set a passphrase and token first.'); return false; }
+    if (!S.sessions.length) { if (!opts.quiet) toast('Nothing to sync yet. Import your history file first (Settings → Data → Import file).', 7000); return false; }
     try {
       const rem = await fetchRemote();
       // Merge first so another device's sessions are never overwritten
       if (rem && !opts.rekey) mergeRemote(await V.open(rem.env, y.pass));
       const plain = JSON.stringify(payload());
-      if (opts.quiet && rem && hash(plain) === y.lastHash) return;
+      if (opts.quiet && rem && hash(plain) === y.lastHash) return true;
       const env = await V.seal(payload(), y.pass);
       const body = { message: `lift-heavy: encrypted sync ${E.todayISO()}`, content: V.toB64Text(JSON.stringify(env, null, 1)), branch: y.branch };
       if (rem && rem.sha) body.sha = rem.sha;
@@ -407,7 +438,8 @@
       y.lastPush = Date.now(); y.lastPull = y.lastPush; y.lastHash = hash(plain); save(false);
       if (!opts.quiet) toast('Encrypted copy saved to the repo.');
       if (tab === 'settings') render();
-    } catch (e) { toast('Sync failed: ' + esc(e.message), 7000); }
+      return true;
+    } catch (e) { toast('Sync failed: ' + esc(e.message), 7000); return false; }
   }
 
   // ---------- actions ----------
@@ -451,21 +483,30 @@
     S.live = null; tab = 'today'; save(); render(); toast(msgs.join('<br>'), 7000); queuePush();
   }
 
-  function importData(text) {
-    let d;
-    try { d = JSON.parse(text); } catch (e) { toast('That isn’t valid JSON.'); return; }
+  // Merge an import (history file, backup or inbox drop). Sessions are added by id; existing ones win.
+  function mergeImport(d) {
     const sessions = d.sessions || [];
-    const have = new Set(S.sessions.map((s) => s.id));
+    const have = new Set(S.sessions.map((s) => s.id)), tomb = new Set(S.deleted || []);
     let added = 0;
-    for (const s of sessions) { if (!s.id) s.id = 'i-' + uid(); if (!have.has(s.id)) { S.sessions.push(s); added++; } }
+    for (const s of sessions) {
+      if (!s.id) s.id = 'i-' + uid();
+      if (!have.has(s.id) && !tomb.has(s.id)) { S.sessions.push(s); have.add(s.id); added++; }
+    }
     if (d.profile && d.profile.limiters) S.profile.limiters = [...new Set([...(S.profile.limiters || []), ...d.profile.limiters])];
     if (d.settings) {
       for (const k of ['restartDate', 'unit', 'trainDays', 'minutes', 'round', 'bar']) if (d.settings[k] != null) S.settings[k] = d.settings[k];
     }
     if (d.plan && !S.plan) S.plan = d.plan; // full backup restore
-    if (!S.plan) S.plan = E.newPlan(E.suggestTMs(S.sessions, S.settings.restartDate), { date: E.todayISO() });
+    if (!S.plan && S.sessions.length) S.plan = E.newPlan(E.suggestTMs(S.sessions, S.settings.restartDate), { date: E.todayISO() });
+    return { added, total: sessions.length };
+  }
+
+  function importData(text) {
+    let d;
+    try { d = JSON.parse(text); } catch (e) { toast('That isn’t valid JSON.'); return; }
+    const { added, total } = mergeImport(d);
     save(); tab = 'today'; render(); queuePush();
-    toast(`Imported ${added} session${added === 1 ? '' : 's'}${sessions.length - added ? ` (${sessions.length - added} already here)` : ''}. Training maxes set from your history; review them in Plan.`, 6000);
+    toast(`Imported ${added} session${added === 1 ? '' : 's'}${total - added ? ` (${total - added} already here)` : ''}. Training maxes set from your history; review them in Plan.`, 6000);
   }
 
   function download(name, text) {
@@ -543,10 +584,11 @@
         b.disabled = true; b.textContent = 'Connecting…';
         S.sync.token = token;
         fetchRemote().then(async (rem) => {
-          if (!rem) { S.sync.pass = pass; save(false); toast('Connected, but nothing is synced yet. Import your history file and it will sync.', 6000); render(); return; }
-          const data = await V.open(rem.env, pass);
-          S.sync.pass = pass; mergeRemote(data); S.sync.lastPull = Date.now(); save(false); tab = 'today'; render();
-          toast(`Unlocked: ${S.sessions.length} sessions.`);
+          if (rem) mergeRemote(await V.open(rem.env, pass));
+          S.sync.pass = pass; S.sync.lastPull = Date.now(); save(false);
+          await processInbox();
+          tab = 'today'; render();
+          toast(S.sessions.length ? `Unlocked: ${S.sessions.length} sessions.` : 'Connected, but nothing is synced yet. Import your history file and it will sync.', 6000);
         }).catch((e) => { S.sync.token = null; b.disabled = false; b.textContent = 'Connect & unlock'; toast(esc(e.message), 6000); });
         return;
       }
@@ -561,7 +603,7 @@
           if (pass) S.sync.pass = pass;
           if (token) S.sync.token = token;
           save(false); render();
-          if (S.sync.pass && S.sync.token) await push({ rekey });
+          if (S.sync.pass && S.sync.token) { if (!rekey) await pull(); await push({ rekey }); }
           else toast('Saved on this device.');
         })();
         return;
